@@ -77,7 +77,13 @@
 .custom-swatch:focus-within{outline:2px solid #6d9879;outline-offset:2px}
 
 /* Addition reuses the existing caption row; never adds vertical space. */
-.amount-label{max-width:100%;white-space:nowrap;overflow:hidden;min-width:0}
-.amount-label.calculation{letter-spacing:0;font-variant-numeric:tabular-nums;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
-.amount-label.calculation::-webkit-scrollbar{display:none}
+.amount-label{display:flex;align-items:center;justify-content:center;max-width:100%;white-space:nowrap;overflow:hidden;min-width:0}
+.amount-label.calculation{gap:5px;letter-spacing:0;font-variant-numeric:tabular-nums}
+.amount-formula{min-width:0;white-space:nowrap;overflow:hidden}
+.amount-label.calculation .amount-formula{overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.amount-label.calculation .amount-formula::-webkit-scrollbar{display:none}
+.amount-result{flex:none;white-space:nowrap;font-weight:750;color:var(--accent)}
+/* Preserve the amount row height even when a long operand uses smaller type. */
+.amount-display{min-height:clamp(46px,13.8vw,68px)}
+@media(max-height:740px){.amount-display{min-height:47px}}
 .key[data-key="+"]{font-size:26px;letter-spacing:0}
