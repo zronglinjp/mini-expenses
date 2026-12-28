@@ -1,0 +1,185 @@
+'use strict';
+(() => {
+const VERSION = '1.0.0';
+const DB_NAME = 'mini-expenses-jpy'; // Never rename on ordinary updates.
+const DB_VERSION = 1;
+const SCHEMA = 1;
+const UNC = 'uncategorized';
+const MAX_AMOUNT = 99999999;
+const PALETTE = ['#D9AE80','#8EA8C2','#B2A1C7','#95B291','#CE928B','#93B9B8','#C9BD8C','#A6ADA3'];
+const PREVIEW = document.documentElement.dataset.preview === 'true';
+const $ = (selector, scope=document) => scope.querySelector(selector);
+const screen = $('#screen'), nav = $('#nav'), modal = $('#modal'), notice = $('#notice');
+const icons = {
+ plus:'<path d="M12 5v14M5 12h14"/>', entry:'<rect x="4" y="4" width="16" height="16" rx="5"/><path d="M12 8v8M8 12h8"/>',
+ review:'<path d="M4 19h16M7 15v-4m5 4V5m5 10V8"/>', categories:'<rect x="4" y="4" width="6" height="6" rx="1.6"/><rect x="14" y="4" width="6" height="6" rx="1.6"/><rect x="4" y="14" width="6" height="6" rx="1.6"/><rect x="14" y="14" width="6" height="6" rx="1.6"/>',
+ gear:'<path d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z"/><path d="m9.5 3-.6 2.5-2 .9-2.3-1.2-2 3.5 2 1.8v2.9l-2 1.8 2 3.5 2.3-1.2 2 .9.6 2.6h4l.6-2.6 2-.9 2.3 1.2 2-3.5-2-1.8v-2.9l2-1.8-2-3.5-2.3 1.2-2-.9-.6-2.5Z"/>',
+ calendar:'<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18"/>', note:'<path d="M4 5h16M4 11h16M4 17h10"/>',
+ backspace:'<path d="M9 5h11a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H9l-6-7 6-7Z"/><path d="m12 9 6 6m0-6-6 6"/>', check:'<path d="m5 12 4 4L19 6"/>',
+ left:'<path d="m15 6-6 6 6 6"/>', right:'<path d="m9 6 6 6-6 6"/>', up:'<path d="m6 15 6-6 6 6"/>', down:'<path d="m6 9 6 6 6-6"/>', close:'<path d="m6 6 12 12M18 6 6 18"/>',
+ download:'<path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>', upload:'<path d="M12 16V4m-5 5 5-5 5 5M4 16v4h16v-4"/>',
+ file:'<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z"/><path d="M14 3v6h6M8 13h8m-8 4h8"/>', shield:'<path d="m12 3 8 3v6c0 5-4 8-8 10-4-2-8-5-8-10V6Z"/><path d="m8 12 3 3 5-6"/>',
+ refresh:'<path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.8 8a7 7 0 0 1 11.6-2L20 9M4 15l2.6 3A7 7 0 0 0 18.2 16"/>', wallet:'<rect x="3" y="5" width="18" height="15" rx="3"/><path d="M21 10h-6a2 2 0 0 0 0 4h6M15 12h.01"/>'
+};
+const icon = (name, cls='') => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]||''}</svg>`;
+const esc = s => String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const colorOK = c => typeof c==='string' && /^#[0-9a-f]{6}$/i.test(c);
+const dot = c => `<span class="dot" style="--dot:${colorOK(c)?c:'#A6ADA3'}"></span>`;
+const clone = value => JSON.parse(JSON.stringify(value));
+const id = () => globalThis.crypto?.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+const localDate = (d=new Date()) => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+const thisMonth = () => localDate().slice(0,7);
+const shiftMonth = (m,n) => { const [y,mo]=m.split('-').map(Number);return localDate(new Date(y,mo-1+n,1)).slice(0,7); };
+const dateOK = s => { if(typeof s!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(s))return false; const [y,m,d]=s.split('-').map(Number);return y>=1900&&y<=9999&&localDate(new Date(y,m-1,d))===s; };
+const dateLabel = s => s===localDate()?'今天':`${s.slice(0,4)===localDate().slice(0,4)?'':s.slice(0,4)+'/'}${Number(s.slice(5,7))}/${Number(s.slice(8,10))}`;
+const money = n => '¥'+Number(n).toLocaleString('ja-JP');
+const compact = n => n===0?'0':n>=1000000?(n/1000000).toFixed(n%1000000===0?0:1)+'m':n>=1000?(n/1000).toFixed(n%1000===0?0:1)+'k':String(n);
+const sum = list => list.reduce((s,r)=>s+r.amount,0);
+const defaultState = () => ({schema:SCHEMA,currency:'JPY',categories:[
+ {id:UNC,name:'未分類',color:'#A6ADA3',archived:false},
+ {id:'food',name:'餐飲',color:PALETTE[0],archived:false},{id:'transport',name:'交通',color:PALETTE[1],archived:false},
+ {id:'shopping',name:'購物',color:PALETTE[2],archived:false},{id:'daily',name:'日用品',color:PALETTE[3],archived:false},
+ {id:'fun',name:'娛樂',color:PALETTE[4],archived:false},{id:'other',name:'其他',color:PALETTE[5],archived:false}
+],records:[],meta:{lastExport:null}});
+function validate(raw) {
+ if(!raw||raw.schema!==SCHEMA||raw.currency!=='JPY'||!Array.isArray(raw.categories)||!Array.isArray(raw.records))throw Error('不支援的資料格式或版本。');
+ if(raw.categories.length<1||raw.categories.length>500||raw.records.length>200000)throw Error('資料數量超出支援範圍。');
+ const keys=new Set(), names=new Set();
+ const categories=raw.categories.map(c=>{
+  if(!c||typeof c.id!=='string'||! /^[a-zA-Z0-9_-]{1,100}$/.test(c.id)||keys.has(c.id)||typeof c.name!=='string'||!c.name.trim()||c.name.trim().length>20||names.has(c.name.trim())||!colorOK(c.color)||typeof c.archived!=='boolean')throw Error('類別資料有誤，無法還原。');
+  keys.add(c.id);names.add(c.name.trim());return {id:c.id,name:c.name.trim(),color:c.color,archived:c.id===UNC?false:c.archived};
+ });
+ if(!keys.has(UNC))throw Error('缺少未分類類別。');
+ const recordIDs=new Set();
+ const records=raw.records.map(r=>{
+  if(!r||typeof r.id!=='string'||! /^[a-zA-Z0-9_-]{1,100}$/.test(r.id)||recordIDs.has(r.id)||!Number.isSafeInteger(r.amount)||r.amount<=0||r.amount>MAX_AMOUNT||!keys.has(r.categoryId)||!dateOK(r.date)||typeof r.note!=='string'||r.note.length>200||!Number.isSafeInteger(r.createdAt)||r.createdAt<0)throw Error('記帳明細有誤，無法還原。');
+  recordIDs.add(r.id);return {id:r.id,amount:r.amount,categoryId:r.categoryId,date:r.date,note:r.note,createdAt:r.createdAt};
+ });
+ return {schema:SCHEMA,currency:'JPY',categories,records,meta:{lastExport:typeof raw.meta?.lastExport==='string'?raw.meta.lastExport:null}};
+}
+let db, state, tab='entry', month=thisMonth(), filter=null, busy=false, toastTimer, waitingWorker=null, applyingUpdate=false, registration=null, storageStatus='unknown', loadFailed=false;
+let draft={amount:'',categoryId:UNC,date:localDate(),note:''};
+let hiddenAt=0;
+const categoryOf=(key)=>state.categories.find(c=>c.id===key)||state.categories.find(c=>c.id===UNC);
+function notify(text,error=false){clearTimeout(toastTimer);notice.textContent=text;notice.className='notice'+(error?' error':'');notice.hidden=false;toastTimer=setTimeout(()=>notice.hidden=true,error?5500:2300);}
+function openDB(){return new Promise((resolve,reject)=>{
+ if(!window.indexedDB){reject(Error('此瀏覽器不支援本機資料庫。'));return;}
+ const req=indexedDB.open(DB_NAME,DB_VERSION);
+ req.onupgradeneeded=()=>{ const d=req.result;if(!d.objectStoreNames.contains('ledger'))d.createObjectStore('ledger'); };
+ req.onerror=()=>reject(req.error);req.onblocked=()=>reject(Error('請先關閉其他 MINI 視窗再重新開啟。'));
+ req.onsuccess=()=>{db=req.result;db.onversionchange=()=>{db.close();loadFailed=true;failScreen('資料庫需要更新，請關閉此視窗並重新開啟。');};resolve();};
+ });}
+// All updates read the latest ledger inside one read/write transaction and commit atomically.
+// A failed transaction does not change the existing ledger; only a committed write updates the UI.
+function transaction(transform){return new Promise((resolve,reject)=>{
+ if(PREVIEW){try{const base=clone(state||defaultState());resolve(validate(transform(base)||base));}catch(e){reject(e);}return;}
+ let next, problem;
+ const tx=db.transaction('ledger','readwrite'), store=tx.objectStore('ledger'), req=store.get('current');
+ req.onsuccess=()=>{try{ const base=req.result===undefined?defaultState():validate(req.result);next=validate(transform(base)||base);store.put(next,'current');}catch(e){problem=e;tx.abort();}};
+ tx.oncomplete=()=>resolve(next);tx.onabort=()=>reject(problem||tx.error||Error('資料未能儲存。'));tx.onerror=()=>{};
+ });}
+function readState(){return new Promise((resolve,reject)=>{
+ if(PREVIEW){resolve(state);return;}
+ const tx=db.transaction('ledger','readonly'),req=tx.objectStore('ledger').get('current');
+ req.onsuccess=()=>{try{if(req.result===undefined)throw Error('找不到資料庫。');resolve(validate(req.result));}catch(e){reject(e);}};req.onerror=()=>reject(req.error);
+ });}
+async function commit(transform){if(busy||loadFailed)return false;busy=true;const activeSubmit=$('button[type=submit]',modal);if(activeSubmit)activeSubmit.disabled=true;const save=$('#save');if(save)save.disabled=true;
+ try{state=await transaction(transform);return true;}catch(e){notify(e.message||'儲存失敗，請重試。',true);return false;}finally{busy=false;if(activeSubmit)activeSubmit.disabled=false;syncEntry();}}
+function failScreen(msg){screen.className='screen';nav.hidden=true;screen.innerHTML=`<div class="loading"><strong>MINI<span>.</span></strong><p>${esc(msg)}</p><button class="secondary" data-action="reload">重新開啟</button><p>未自動清除任何既有資料。</p></div>`;}
+const iconButton=(ico,action,label,disabled=false)=>`<button class="icon-btn" data-action="${action}" aria-label="${esc(label)}" ${disabled?'disabled':''}>${icon(ico)}</button>`;
+const heading=(name,subtitle,action='settings')=>`<header class="top"><div><h1 class="page-title">${name}</h1><p class="eyebrow">${subtitle}</p></div>${action==='settings'?iconButton('gear','settings','設定'):iconButton('close','entry','返回記帳')}</header>`;
+function updateBanner(){return waitingWorker?`<div class="update-banner"><span>新版已準備好，資料會保留。</span><button data-action="update">更新 App</button></div>`:'';}
+function render(){if(!state||loadFailed)return;screen.className='screen '+tab;screen.innerHTML=(PREVIEW?'<div class="preview-banner">試用預覽 · 資料只留在這次開啟的畫面</div>':'')+updateBanner()+(tab==='entry'?entryHTML():tab==='review'?reviewHTML():tab==='categories'?categoriesHTML():settingsHTML());nav.hidden=false;nav.innerHTML=[['entry','記帳'],['review','月覽'],['categories','類別']].map(([key,label])=>`<button class="nav-btn" data-tab="${key}" ${tab===key?'aria-current="page"':''}>${icon(key)}<span>${label}</span></button>`).join('');syncEntry();}
+function entryHTML(){
+ const active=state.categories.filter(c=>!c.archived);if(!active.some(c=>c.id===draft.categoryId))draft.categoryId=UNC;
+ const todayRecords=state.records.filter(r=>r.date===localDate());
+ return `<header class="top"><div><h1 class="brand">MINI<span>.</span></h1><p class="eyebrow">DAILY EXPENSES</p></div><div class="top-actions"><label class="date-chip">${icon('calendar')}<span id="date-label">${esc(dateLabel(draft.date))}</span><input id="entry-date" aria-label="記帳日期" type="date" min="1900-01-01" max="9999-12-31" value="${esc(draft.date)}"></label>${iconButton('gear','settings','設定')}</div></header>
+ <div class="amount"><div class="amount-label">支出金額 · JPY</div><div id="amount-box" class="amount-display"><span class="yen">¥</span><output id="amount" aria-live="polite">0</output></div></div>
+ <div class="section-label"><span>消費類別</span><span class="small">選填 · 可事後修改</span></div><div class="cat-grid" aria-label="消費類別">${active.map(c=>`<button class="cat-chip" data-cat="${esc(c.id)}" aria-pressed="${c.id===draft.categoryId}" title="${esc(c.name)}">${dot(c.color)}<span>${esc(c.name)}</span></button>`).join('')}<button class="cat-chip add" data-action="add-category">＋ 新增</button></div>
+ <label class="note-wrap">${icon('note')}<input id="entry-note" type="text" maxlength="200" autocomplete="off" aria-label="備註" placeholder="新增備註（選填）" value="${esc(draft.note)}"></label>
+ <div class="key-area"><div class="keypad" aria-label="數字鍵盤">${['1','2','3','4','5','6','7','8','9','00','0','back'].map(k=>`<button class="key ${k==='00'||k==='back'?'mod':''}" data-key="${k}" ${k==='back'?'aria-label="刪除末位"':''}>${k==='back'?icon('backspace'):k}</button>`).join('')}</div><button id="save" class="primary save" data-action="save">${icon('check')} 記下這筆支出</button><p class="today-line">今日已記帳 ${todayRecords.length} 筆　·　${money(sum(todayRecords))}</p></div>`;
+}
+function syncEntry(){if(tab!=='entry')return;const out=$('#amount');if(!out)return;out.value=Number(draft.amount||0).toLocaleString('ja-JP');out.textContent=out.value;$('#amount-box').classList.toggle('long',draft.amount.length>=7);$('#save').disabled=busy||loadFailed||!Number(draft.amount);screen.querySelectorAll('[data-cat]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.cat===draft.categoryId)));const label=$('#date-label');if(label)label.textContent=dateLabel(draft.date);}
+function reviewHTML(){
+ const records=state.records.filter(r=>r.date.startsWith(month)).sort((a,b)=>b.date.localeCompare(a.date)||b.createdAt-a.createdAt||b.id.localeCompare(a.id));const total=sum(records), prior=sum(state.records.filter(r=>r.date.startsWith(shiftMonth(month,-1))));const [y,m]=month.split('-').map(Number);
+ const groups=state.categories.map(c=>({...c,total:sum(records.filter(r=>r.categoryId===c.id))})).filter(c=>c.total>0).sort((a,b)=>b.total-a.total);
+ if(filter&&!groups.some(c=>c.id===filter))filter=null;
+ const visible=filter?records.filter(r=>r.categoryId===filter):records;
+ const days=[...new Set(visible.map(r=>r.date))];
+ const months=Array.from({length:6},(_,i)=>shiftMonth(month,i-5));const totals=months.map(key=>sum(state.records.filter(r=>r.date.startsWith(key))));const max=Math.max(1,...totals);
+ const comparison=prior?`${total>=prior?'+':'−'}${Math.abs(Math.round((total-prior)/prior*100))}% 較上月`:'上月無支出記錄';
+ return `${heading('月覽','MONTHLY OVERVIEW')}<div class="month-nav">${iconButton('left','prev-month','上個月',month<='1900-01')}<label class="month-select">${y} 年 ${m} 月<input aria-label="選擇月份" id="review-month" type="month" min="1900-01" max="9999-12" value="${month}"></label>${iconButton('right','next-month','下個月',month>='9999-12')}</div>
+ <section class="summary"><div class="caption">本月總支出</div><div class="summary-total">${money(total)}</div><div class="summary-bottom"><span>共 ${records.length} 筆記錄</span><span>${comparison}</span></div><div class="summary-bar" role="img" aria-label="分類支出比例">${groups.map(c=>`<span style="width:${100*c.total/total}%;background:${c.color}"></span>`).join('')}</div></section>
+ <h2 class="block-title">花在哪裡 <small>點選類別篩選明細</small></h2><div class="panel">${groups.length?groups.map(c=>`<button class="item" data-filter="${esc(c.id)}" aria-pressed="${filter===c.id}"><span class="item-main">${dot(c.color)}<span><span class="item-title">${esc(c.name)}</span>${c.archived?'<span class="item-meta">（已封存）</span>':''}</span></span><span class="item-right">${money(c.total)}<small>${Math.round(c.total/total*100)}%</small></span>${icon('right','chev')}</button>`).join(''):`<div class="empty">${icon('wallet')}這個月還沒有記帳資料</div>`}</div>
+ <h2 class="block-title">近六個月 <small>JPY · 點選月份</small></h2><div class="panel trend">${months.map((key,i)=>`<button class="trend-col ${key===month?'active':''}" data-month="${key}" aria-label="${key} ${money(totals[i])}"><div class="trend-val">${compact(totals[i])}</div><div class="trend-track"><div class="trend-bar" style="height:${totals[i]?Math.max(3,totals[i]/max*100):0}%"></div></div><span>${Number(key.slice(5))}月</span></button>`).join('')}</div>
+ <h2 class="block-title">記帳明細 ${filter?`<button class="filter-clear" data-action="clear-filter">${esc(categoryOf(filter).name)} ×</button>`:`<small>${records.length} 筆 · 點選編輯</small>`}</h2>${days.length?days.map(day=>{const list=visible.filter(r=>r.date===day);return `<div class="day-title"><span>${esc(dateLabel(day))}</span><span>${money(sum(list))}</span></div><div class="panel">${list.map(r=>{const c=categoryOf(r.categoryId);return `<button class="item" data-record="${esc(r.id)}"><span class="item-main">${dot(c.color)}<span><span class="item-title">${esc(c.name)}</span>${r.note?`<span class="item-meta" style="display:block">${esc(r.note)}</span>`:''}</span></span><span class="item-right">${money(r.amount)}</span>${icon('right','chev')}</button>`;}).join('')}</div>`;}).join(''):'<div class="panel"><div class="empty">尚無明細，開始記下第一筆支出吧。</div></div>'}`;
+}
+function categoriesHTML(){
+ const active=state.categories.filter(c=>!c.archived), archived=state.categories.filter(c=>c.archived);const count=key=>state.records.filter(r=>r.categoryId===key).length;
+ const row=(c,i,arr)=>`<div class="item"><button class="cat-name-btn" data-editcat="${esc(c.id)}">${dot(c.color)}<span><span class="item-title">${esc(c.name)}</span><span class="item-meta" style="display:block">${count(c.id)} 筆記錄</span></span></button><div class="cat-controls">${!c.archived?`<button class="mini-btn" data-move="up" data-id="${esc(c.id)}" aria-label="${esc(c.name)} 上移" ${i===0?'disabled':''}>${icon('up')}</button><button class="mini-btn" data-move="down" data-id="${esc(c.id)}" aria-label="${esc(c.name)} 下移" ${i===arr.length-1?'disabled':''}>${icon('down')}</button>`:''}<button class="mini-btn" data-editcat="${esc(c.id)}" aria-label="編輯 ${esc(c.name)}">${icon('right')}</button></div></div>`;
+ return `${heading('我的類別','YOUR CATEGORIES')}<p class="subtext">按照自己的消費習慣，新增、改名或排序。修改類別會同步反映在過去的記帳明細。</p><div class="action-row"><button class="primary" data-action="add-category">${icon('plus')} 新增類別</button></div><h2 class="block-title">使用中 <small>${active.length} 個類別</small></h2><div class="panel cat-manager">${active.map(row).join('')}</div>${archived.length?`<h2 class="block-title">已封存 <small>歷史記錄仍保留</small></h2><div class="panel">${archived.map(row).join('')}</div>`:''}<p class="hint">不再使用的類別可以封存，讓首頁保持簡潔，不會刪除舊記帳。</p>`;
+}
+function settingRow(ico,title,desc,action,disabled=false){return `<button class="item setting-row" data-action="${action}" ${disabled?'disabled':''}><span class="item-main"><span class="setting-icon">${icon(ico)}</span><span><span class="item-title">${title}</span><span class="item-meta" style="display:block">${desc}</span></span></span>${icon('right','chev')}</button>`;}
+function settingsHTML(){const stat=storageStatus==='granted'?'瀏覽器已授予持久儲存':storageStatus==='denied'?'尚未授予，請定期備份':'視瀏覽器支援而定';return `${heading('設定','PREFERENCES','entry')}<h2 class="block-title">資料與備份</h2><div class="panel">${settingRow('download','匯出完整備份','JSON · 記帳資料及所有類別','backup')}${settingRow('upload','還原備份','讀取 JSON 檔案，確認後取代目前資料','restore')}${settingRow('file','匯出 CSV','Excel / Numbers 可開啟','csv')}</div><p class="hint">${state.records.length} 筆支出 · ${state.categories.length} 個類別<br>${state.meta.lastExport?'最近匯出：'+esc(state.meta.lastExport):'尚未匯出過完整備份'}<br>備份請存到 iCloud Drive 或其他安全的位置。JSON 才能完整還原，CSV 適合整理分析。</p><h2 class="block-title">本機儲存</h2><div class="panel">${settingRow('shield','申請持久儲存',stat,'persist',PREVIEW||!navigator.storage?.persist)}</div><p class="hint">不需登入、不上傳帳務，也沒有廣告或追蹤。iOS 仍可能清除網站資料，換手機或刪除 App 前請先備份。</p><h2 class="block-title">App</h2><div class="panel">${settingRow('refresh','檢查更新','更新介面與功能，不會清除記帳資料','check-update',PREVIEW)}</div><div class="version"><span>MINI. · JPY ONLY</span><span>v${VERSION}</span></div>`;}
+function sheet(title,body){modal.innerHTML=`<div class="sheet"><div class="sheet-top"><h2 id="modal-title">${title}</h2><button class="sheet-close" data-action="close-modal" aria-label="關閉">${icon('close')}</button></div>${body}</div>`;if(!modal.open)modal.showModal();}
+function formError(message){let e=$('.form-error',modal);if(e){e.hidden=false;e.textContent=message;}}
+function openCategory(key=null){const c=key?categoryOf(key):null;const picked=c?.color||PALETTE[(state.categories.length-1)%PALETTE.length];
+ sheet(c?'編輯類別':'新增類別',`<form id="category-form" data-id="${c?esc(c.id):''}"><label class="field">類別名稱<input name="name" required maxlength="20" placeholder="例如：咖啡、房租、旅行" value="${esc(c?.name||'')}" ${c?.id===UNC?'readonly':''}></label><div class="field"><span>類別顏色</span><div class="swatches">${PALETTE.map(color=>`<button type="button" class="swatch" style="--dot:${color}" data-color="${color}" aria-label="顏色 ${color}" aria-pressed="${picked.toUpperCase()===color.toUpperCase()}"></button>`).join('')}<input type="color" aria-label="自訂顏色" name="color" value="${picked}"></div></div><p class="form-error" hidden></p><button class="primary" type="submit">${c?'儲存修改':'新增類別'}</button></form>${c&&c.id!==UNC?`<button class="secondary ${c.archived?'':'danger'}" data-action="archive" data-id="${esc(c.id)}">${c.archived?'恢復使用':'封存類別（保留歷史記錄）'}</button>`:''}`);
+}
+function openRecord(key){const r=state.records.find(r=>r.id===key);if(!r)return;sheet('編輯支出',`<form id="record-form" data-id="${esc(r.id)}"><label class="field">金額（JPY）<input name="amount" type="number" inputmode="numeric" min="1" max="${MAX_AMOUNT}" step="1" value="${r.amount}" required></label><label class="field">類別<select name="category">${state.categories.filter(c=>!c.archived||c.id===r.categoryId).map(c=>`<option value="${esc(c.id)}" ${c.id===r.categoryId?'selected':''}>${esc(c.name)}${c.archived?'（已封存）':''}</option>`).join('')}</select></label><label class="field">日期<input name="date" type="date" min="1900-01-01" max="9999-12-31" value="${esc(r.date)}" required></label><label class="field">備註<input name="note" type="text" maxlength="200" value="${esc(r.note)}"></label><p class="form-error" hidden></p><button class="primary" type="submit">儲存修改</button></form><button class="secondary danger" data-action="delete-record" data-id="${esc(r.id)}">刪除這筆支出</button>`);}
+function resetDraft(){draft={amount:'',categoryId:UNC,date:localDate(),note:''};}
+function go(page){if(!['entry','review','categories','settings'].includes(page))return;tab=page;render();screen.scrollTop=0;}
+function digit(k){if(busy)return;if(k==='back')draft.amount=draft.amount.slice(0,-1);else draft.amount=(draft.amount+k).replace(/^0+(?=\d)/,'').slice(0,8);syncEntry();}
+async function save(){const amount=Number(draft.amount);if(!Number.isSafeInteger(amount)||amount<1||amount>MAX_AMOUNT||!dateOK(draft.date)||busy)return;const entry={id:id(),amount,categoryId:draft.categoryId,date:draft.date,note:draft.note.trim().slice(0,200),createdAt:Date.now()};
+ if(await commit(s=>{if(!s.categories.some(c=>c.id===entry.categoryId))entry.categoryId=UNC;s.records.push(entry);})){month=entry.date.slice(0,7);filter=null;resetDraft();render();notify(`${money(amount)} 已記下`);}}
+function downloadFile(name,content,type){const blob=new Blob([content],{type});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);}
+async function exportBackup(){if(busy)return;try{const latest=await readState();const payload={format:'MINI_EXPENSE_BACKUP',exportedAt:new Date().toISOString(),data:latest};downloadFile(`MINI-backup-${localDate()}.json`,JSON.stringify(payload,null,2),'application/json');if(await commit(s=>{s.meta.lastExport=localDate();})){render();notify('已產生備份檔，請確認儲存位置。');}}catch(e){notify(e.message||'備份匯出失敗。',true);}}
+function csvCell(s){let v=String(s);if(/^[\s]*[=+\-@\t\r\n]/.test(v))v="'"+v;return '"'+v.replace(/"/g,'""')+'"';}
+async function exportCSV(){try{const latest=await readState();const map=new Map(latest.categories.map(c=>[c.id,c.name]));const lines=[['日期','類別','金額 (JPY)','備註'].map(csvCell).join(',')];latest.records.slice().sort((a,b)=>a.date.localeCompare(b.date)||a.createdAt-b.createdAt).forEach(r=>lines.push([r.date,map.get(r.categoryId),r.amount,r.note].map(csvCell).join(',')));downloadFile(`MINI-expenses-${localDate()}.csv`,'\uFEFF'+lines.join('\r\n'),'text/csv;charset=utf-8');notify('已產生 CSV 檔。');}catch(e){notify('CSV 匯出失敗。',true);}}
+let restoreData=null;
+$('#restore-file').addEventListener('change',async e=>{const file=e.target.files?.[0];e.target.value='';if(!file)return;restoreData=null;try{if(file.size>80*1024*1024)throw Error('備份檔過大。');const obj=JSON.parse(await file.text());if(obj.format!=='MINI_EXPENSE_BACKUP')throw Error('請選擇 MINI 匯出的 JSON 完整備份。');restoreData=validate(obj.data);sheet('確認還原備份',`<p class="subtext">此備份有 ${restoreData.records.length} 筆支出、${restoreData.categories.length} 個類別。</p><p class="hint">還原會取代目前所有 ${state.records.length} 筆支出和類別。建議先匯出目前資料。若不確定，請取消。</p><button class="primary" data-action="confirm-restore">確認取代並還原</button><button class="secondary" data-action="close-modal">取消</button>`);}catch(e){notify(e.message||'無法讀取備份檔。',true);}});
+modal.addEventListener('close',()=>{restoreData=null;});
+modal.addEventListener('cancel',e=>{if(busy)e.preventDefault();});
+modal.addEventListener('click',e=>{if(e.target===modal&&!busy)modal.close();});
+async function requestPersist(){try{storageStatus=await navigator.storage.persist()?'granted':'denied';render();notify(storageStatus==='granted'?'已授予持久儲存，仍建議定期備份。':'未授予持久儲存，請定期備份。');}catch(e){notify('此瀏覽器無法申請持久儲存。',true);}}
+function onWorkerWaiting(w){waitingWorker=w;const focused=document.activeElement;if(!modal.open&&!['entry-note','entry-date','review-month'].includes(focused?.id))render();}
+async function setupSW(){if(PREVIEW||!('serviceWorker' in navigator)||!window.isSecureContext)return;try{registration=await navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'});if(registration.waiting)onWorkerWaiting(registration.waiting);registration.addEventListener('updatefound',()=>{const w=registration.installing;if(w)w.addEventListener('statechange',()=>{if(w.state==='installed'&&navigator.serviceWorker.controller)onWorkerWaiting(registration.waiting||w);});});navigator.serviceWorker.addEventListener('controllerchange',()=>{if(applyingUpdate)location.reload();});}catch(e){console.warn('Offline shell unavailable',e);notify('離線功能尚未就緒，請確認 HTTPS 與網路。',true);}}
+async function checkUpdate(){if(!registration){notify('離線更新尚未就緒。',true);return;}if(registration.waiting){onWorkerWaiting(registration.waiting);notify('有新版可更新。');return;}if(!navigator.onLine){notify('請連上網路再檢查。',true);return;}try{await registration.update();notify(registration.waiting?'新版已準備好。':'已檢查更新；若有新版將顯示通知。');}catch(e){notify('目前無法檢查更新。',true);}}
+async function action(name,btn){switch(name){
+ case 'reload':location.reload();break;case 'entry':go('entry');break;case 'settings':go('settings');break;case 'save':await save();break;
+ case 'prev-month':month=shiftMonth(month,-1);filter=null;render();break;case 'next-month':month=shiftMonth(month,1);filter=null;render();break;case 'clear-filter':filter=null;render();break;
+ case 'add-category':openCategory();break;case 'close-modal':if(!busy)modal.close();break;
+ case 'archive':{const key=btn.dataset.id;if(key===UNC)break;const c=categoryOf(key);if(await commit(s=>{const found=s.categories.find(x=>x.id===key);if(!found)throw Error('找不到類別。');found.archived=!found.archived;})){if(draft.categoryId===key&&categoryOf(key).archived)draft.categoryId=UNC;modal.close();render();notify(c.archived?'類別已恢復':'類別已封存，歷史資料仍保留');}break;}
+ case 'delete-record':{const key=btn.dataset.id;sheet('刪除這筆支出？','<p class="hint">刪除後，這筆支出會從月覽及統計中移除。</p><button class="primary danger" data-action="confirm-delete" data-id="'+esc(key)+'">確認刪除</button><button class="secondary" data-action="close-modal">取消</button>');break;}
+ case 'confirm-delete':{const key=btn.dataset.id;if(await commit(s=>{s.records=s.records.filter(r=>r.id!==key);})){modal.close();render();notify('已刪除支出');}break;}
+ case 'backup':await exportBackup();break;case 'restore':$('#restore-file').click();break;case 'csv':await exportCSV();break;
+ case 'confirm-restore':{if(!restoreData)break;const payload=clone(restoreData);if(await commit(()=>payload)){modal.close();resetDraft();month=thisMonth();filter=null;render();notify('備份已還原');}break;}
+ case 'persist':await requestPersist();break;case 'check-update':await checkUpdate();break;
+ case 'update':if(waitingWorker&&!busy){if(draft.amount||draft.note){if(!window.confirm('目前有未儲存的輸入，更新會清除此筆草稿。仍要更新？'))break;}applyingUpdate=true;waitingWorker.postMessage({type:'SKIP_WAITING'});}break;
+ }}
+document.addEventListener('click',async e=>{const b=e.target.closest('button');if(!b||b.disabled)return;if(b.dataset.action==='reload'){location.reload();return;}if(!state||loadFailed||busy)return;
+ if(b.dataset.tab){go(b.dataset.tab);return;}
+ if(b.dataset.key!==undefined){digit(b.dataset.key);return;}
+ if(b.dataset.cat!==undefined){draft.categoryId=b.dataset.cat;syncEntry();return;}
+ if(b.dataset.filter!==undefined){filter=filter===b.dataset.filter?null:b.dataset.filter;render();return;}
+ if(b.dataset.month){month=b.dataset.month;filter=null;render();return;}
+ if(b.dataset.record){openRecord(b.dataset.record);return;}
+ if(b.dataset.editcat){openCategory(b.dataset.editcat);return;}
+ if(b.dataset.color){const input=$('input[name=color]',modal);input.value=b.dataset.color;modal.querySelectorAll('[data-color]').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.color===b.dataset.color)));return;}
+ if(b.dataset.move){const key=b.dataset.id,dir=b.dataset.move==='up'?-1:1;if(await commit(s=>{const act=s.categories.filter(c=>!c.archived),i=act.findIndex(c=>c.id===key),j=i+dir;if(i<0||j<0||j>=act.length)return;const a=s.categories.findIndex(c=>c.id===act[i].id),z=s.categories.findIndex(c=>c.id===act[j].id);[s.categories[a],s.categories[z]]=[s.categories[z],s.categories[a]];}))render();return;}
+ if(b.dataset.action)await action(b.dataset.action,b);
+});
+document.addEventListener('input',e=>{const el=e.target;if(el.id==='entry-note')draft.note=el.value;if(el.id==='entry-date'&&dateOK(el.value)){draft.date=el.value;syncEntry();}if(el.name==='color'&&modal.contains(el))modal.querySelectorAll('[data-color]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.color.toLowerCase()===el.value.toLowerCase())));});
+document.addEventListener('change',e=>{if(e.target.id==='review-month'&&dateOK(e.target.value+'-01')){month=e.target.value;filter=null;render();}if(e.target.id==='entry-date'){if(dateOK(e.target.value)){draft.date=e.target.value;}else{e.target.value=draft.date;}syncEntry();}});
+document.addEventListener('keydown',e=>{if(!state||tab!=='entry'||modal.open||busy||e.altKey||e.ctrlKey||e.metaKey||['INPUT','TEXTAREA','SELECT','BUTTON'].includes(e.target.tagName))return;if(/^\d$/.test(e.key)){e.preventDefault();digit(e.key);}else if(e.key==='Backspace'){e.preventDefault();digit('back');}else if(e.key==='Enter'){e.preventDefault();save();}});
+modal.addEventListener('submit',async e=>{e.preventDefault();if(busy)return;const form=e.target, data=new FormData(form);if(form.id==='category-form'){
+ const key=form.dataset.id,name=String(data.get('name')||'').trim(),color=String(data.get('color'));if(!name||name.length>20||!colorOK(color)){formError('請輸入有效的類別名稱及顏色。');return;}if(state.categories.some(c=>c.name===name&&c.id!==key)){formError('已有相同名稱的類別，請換一個名稱。');return;}const newKey=key||id();if(await commit(s=>{if(s.categories.some(c=>c.name===name&&c.id!==key))throw Error('已有相同名稱的類別。');if(key){const c=s.categories.find(c=>c.id===key);if(!c)throw Error('找不到類別。');if(key!==UNC)c.name=name;c.color=color;}else{s.categories.push({id:newKey,name,color,archived:false});}})){if(!key&&tab==='entry')draft.categoryId=newKey;modal.close();render();notify(key?'類別已更新':'類別已新增');}
+ }else if(form.id==='record-form'){
+ const key=form.dataset.id,amount=Number(data.get('amount')),categoryId=String(data.get('category')),date=String(data.get('date')),note=String(data.get('note')||'').trim();if(!Number.isSafeInteger(amount)||amount<1||amount>MAX_AMOUNT||!dateOK(date)||!state.categories.some(c=>c.id===categoryId)||note.length>200){formError('請確認金額、類別與日期。');return;}
+ if(await commit(s=>{const r=s.records.find(r=>r.id===key);if(!r)throw Error('找不到這筆支出。');Object.assign(r,{amount,categoryId,date,note});})){month=date.slice(0,7);filter=null;modal.close();render();notify('已儲存修改');}
+ }});
+document.addEventListener('visibilitychange',async()=>{if(document.hidden){hiddenAt=Date.now();return;}if(!state||busy||loadFailed||modal.open)return;try{state=await readState();if(hiddenAt&&Date.now()-hiddenAt>60000&&!draft.amount&&!draft.note){resetDraft();tab='entry';}render();if(registration&&navigator.onLine)registration.update().catch(()=>{});}catch(e){notify('重新讀取資料失敗。',true);}});
+async function boot(){try{if(PREVIEW){state=defaultState();}else{await openDB();state=await transaction(s=>s);}
+ render();if(!PREVIEW&&navigator.storage?.persisted){navigator.storage.persisted().then(v=>{storageStatus=v?'granted':'unknown';}).catch(()=>{});}setupSW();}catch(e){loadFailed=true;failScreen(e.message||'無法開啟本機資料庫。請使用 Safari 或其他現代瀏覽器。');}}
+boot();
+})();
