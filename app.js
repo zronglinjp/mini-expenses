@@ -1,11 +1,16 @@
 'use strict';
 (() => {
-const VERSION = '2.3.1';
+const VERSION = '2.4.0';
 const DB_NAME = 'mini-expenses-jpy'; // Never rename on ordinary updates.
 const DB_VERSION = 1;
 const SCHEMA = 1;
 const UNC = 'uncategorized';
 const MAX_AMOUNT = 99999999;
+// Draft arithmetic is addition of nonnegative whole-yen amounts only; no eval.
+const MAX_EXPRESSION_LENGTH = 240;
+const amountTotal = expression => expression.split('+').reduce((sum, term)=>sum+Number(term||0),0);
+const amountReady = expression => !expression.endsWith('+') && Number.isSafeInteger(amountTotal(expression)) && amountTotal(expression)>0 && amountTotal(expression)<=MAX_AMOUNT;
+const amountExpression = expression => expression.split('+').map(term=>term===''?'':Number(term).toLocaleString('ja-JP')).join(' + ').trimEnd();
 const PALETTE = ['#EFA15F','#76A9E0','#AA96D9','#7EBF96','#E78E9A','#65B9BF','#E8C45E','#E79BC4','#E88978','#A0A9B8'];
 const PREVIEW = document.documentElement.dataset.preview === 'true';
 const $ = (selector, scope=document) => scope.querySelector(selector);
@@ -273,12 +278,12 @@ function entryHTML(){
  const active=state.categories.filter(c=>!c.archived);if(!active.some(c=>c.id===draft.categoryId))draft.categoryId=UNC;
  const dayRecords=state.records.filter(r=>r.date===draft.date);
  return `<header class="top"><div><h1 class="brand">Money</h1><p class="eyebrow" id="cloud-status" data-status="${cloudError?'error':cloudVerified&&!cloudPending()&&navigator.onLine?'ok':'pending'}">${esc(cloudStatus())}</p></div><div class="top-actions"><div class="date-controls"><label class="date-chip">${icon('calendar')}<span id="date-label">${esc(dateLabel(draft.date))}</span><input id="entry-date" aria-label="記帳日期" type="date" min="1900-01-01" max="9999-12-31" value="${esc(draft.date)}"></label></div>${iconButton('gear','settings','設定')}</div></header>
- <div class="amount"><div class="amount-label">支出金額 · JPY</div><div id="amount-box" class="amount-display"><span class="yen">¥</span><output id="amount" aria-live="polite">0</output></div></div>
+ <div class="amount"><div class="amount-label" id="amount-label">支出金額 · JPY</div><div id="amount-box" class="amount-display"><span class="yen">¥</span><output id="amount" aria-live="polite">0</output></div></div>
  <div class="section-label"><span>消費類別</span><span class="small">選填 · 可事後修改</span></div><div class="cat-grid" aria-label="消費類別">${active.map(c=>`<button class="cat-chip" data-cat="${esc(c.id)}" aria-pressed="${c.id===draft.categoryId}" title="${esc(c.name)}">${dot(c.color)}<span>${esc(c.name)}</span></button>`).join('')}<button class="cat-chip add" data-action="add-category">＋ 新增</button></div>
  <label class="note-wrap">${icon('note')}<input id="entry-note" type="text" maxlength="200" autocomplete="off" aria-label="備註" placeholder="新增備註" value="${esc(draft.note)}"></label>
- <div class="key-area"><div class="keypad" aria-label="數字鍵盤">${['1','2','3','4','5','6','7','8','9','00','0','back'].map(k=>`<button class="key ${k==='00'||k==='back'?'mod':''}" data-key="${k}" ${k==='back'?'aria-label="刪除末位"':''}>${k==='back'?icon('backspace'):k}</button>`).join('')}</div><button id="save" class="primary save" data-action="save">記帳</button><p id="day-summary" class="today-line" data-date="${draft.date}">${esc(draft.date===localDate()?'今日':dateLabel(draft.date))}已記帳 ${dayRecords.length} 筆　·　${money(sum(dayRecords))}</p></div>`;
+ <div class="key-area"><div class="keypad" aria-label="數字鍵盤">${['1','2','3','4','5','6','7','8','9','+','0','back'].map(k=>`<button class="key ${k==='+'||k==='back'?'mod':''}" data-key="${k}" ${k==='back'?'aria-label="刪除末位"':k==='+'?'aria-label="加法"':''}>${k==='back'?icon('backspace'):k}</button>`).join('')}</div><button id="save" class="primary save" data-action="save">記帳</button><p id="day-summary" class="today-line" data-date="${draft.date}">${esc(draft.date===localDate()?'今日':dateLabel(draft.date))}已記帳 ${dayRecords.length} 筆　·　${money(sum(dayRecords))}</p></div>`;
 }
-function syncEntry(){if(tab!=='entry')return;const out=$('#amount');if(!out)return;out.value=Number(draft.amount||0).toLocaleString('ja-JP');out.textContent=out.value;$('#amount-box').classList.toggle('long',draft.amount.length>=7);const saveBtn=$('#save');const feedback=feedbackActive();saveBtn.disabled=busy||loadFailed||!Number(draft.amount);saveBtn.classList.toggle('saved',feedback);const labelText=feedback?'✓ 已記帳':'記帳';if(saveBtn.textContent!==labelText)saveBtn.textContent=labelText;screen.querySelectorAll('[data-cat]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.cat===draft.categoryId)));const label=$('#date-label');if(label)label.textContent=dateLabel(draft.date);const dateInput=$('#entry-date');if(dateInput&&dateInput.value!==draft.date)dateInput.value=draft.date;const summary=$('#day-summary');if(summary){const list=state.records.filter(r=>r.date===draft.date);summary.dataset.date=draft.date;summary.textContent=`${draft.date===localDate()?'今日':dateLabel(draft.date)}已記帳 ${list.length} 筆　·　${money(sum(list))}`;}}
+function syncEntry(){if(tab!=='entry')return;const out=$('#amount');if(!out)return;const total=amountTotal(draft.amount);out.value=total.toLocaleString('ja-JP');out.textContent=out.value;$('#amount-box').classList.toggle('long',String(total).length>=7);const amountLabel=$('#amount-label');if(amountLabel){const formula=draft.amount.includes('+')?amountExpression(draft.amount):'支出金額 · JPY';amountLabel.textContent=formula;amountLabel.title=draft.amount.includes('+')?formula:'';amountLabel.classList.toggle('calculation',draft.amount.includes('+'));if(draft.amount.includes('+'))amountLabel.scrollLeft=amountLabel.scrollWidth;}const saveBtn=$('#save');const feedback=feedbackActive();saveBtn.disabled=busy||loadFailed||!amountReady(draft.amount);saveBtn.classList.toggle('saved',feedback);const labelText=feedback?'✓ 已記帳':'記帳';if(saveBtn.textContent!==labelText)saveBtn.textContent=labelText;screen.querySelectorAll('[data-cat]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.cat===draft.categoryId)));const label=$('#date-label');if(label)label.textContent=dateLabel(draft.date);const dateInput=$('#entry-date');if(dateInput&&dateInput.value!==draft.date)dateInput.value=draft.date;const summary=$('#day-summary');if(summary){const list=state.records.filter(r=>r.date===draft.date);summary.dataset.date=draft.date;summary.textContent=`${draft.date===localDate()?'今日':dateLabel(draft.date)}已記帳 ${list.length} 筆　·　${money(sum(list))}`;}}
 function trendHTML(){
  const current=thisMonth();const right=monthIndex(current);let left=Math.max(monthIndex('1900-01'),right-5);
  if(month<=current)left=Math.min(left,monthIndex(month));
@@ -321,8 +326,23 @@ function openRecord(key){const r=state.records.find(r=>r.id===key);if(!r)return;
 function chooseDate(value){draft.date=value;datePinned=value!==localDate();}
 function resetDraft(keepDate=false){if(!keepDate)datePinned=false;draft={amount:'',categoryId:UNC,date:datePinned?draft.date:localDate(),note:''};}
 function go(page){if(drag||!['entry','review','categories','settings'].includes(page))return;if(page==='settings'&&tab!=='settings')settingsReturnTab=tab;if(page==='review'&&tab!=='review'&&(tab!=='settings'||settingsReturnTab!=='review')){month=thisMonth();trendView=null;trendJump=null;trendAlignCurrent=true;}else if(page==='review'&&!trendView)trendJump=month;tab=page;render();screen.scrollTop=0;}
-function digit(k){if(busy)return;saveFeedbackUntil=0;if(k==='back')draft.amount=draft.amount.slice(0,-1);else draft.amount=(draft.amount+k).replace(/^0+(?=\d)/,'').slice(0,8);syncEntry();}
-async function save(){const amount=Number(draft.amount);if(!Number.isSafeInteger(amount)||amount<1||amount>MAX_AMOUNT||!dateOK(draft.date)||busy)return;const entry={id:id(),amount,categoryId:draft.categoryId,date:draft.date,note:draft.note.trim().slice(0,200),createdAt:Date.now()};
+function digit(k){
+ if(busy)return;
+ let next=draft.amount;
+ if(k==='back')next=next.slice(0,-1);
+ else if(k==='+'){
+  if(!next||next.endsWith('+')||amountTotal(next)===0)return;
+  next+='+';
+ }else if(/^\d$/.test(k)){
+  const parts=next.split('+');
+  parts[parts.length-1]=(parts[parts.length-1]+k).replace(/^0+(?=\d)/,'');
+  next=parts.join('+');
+ }else return;
+ if(next.length>MAX_EXPRESSION_LENGTH){notify('算式太長，請先完成這筆記帳。',true);return;}
+ if(amountTotal(next)>MAX_AMOUNT){notify('金額上限 '+money(MAX_AMOUNT),true);return;}
+ saveFeedbackUntil=0;draft.amount=next;syncEntry();
+}
+async function save(){const amount=amountTotal(draft.amount);if(!amountReady(draft.amount)||!dateOK(draft.date)||busy)return;const entry={id:id(),amount,categoryId:draft.categoryId,date:draft.date,note:draft.note.trim().slice(0,200),createdAt:Date.now()};
  if(await commit(s=>{if(!s.categories.some(c=>c.id===entry.categoryId))entry.categoryId=UNC;s.records.push(entry);})){selectMonth(entry.date.slice(0,7));filter=null;resetDraft(true);showSaveFeedback();render();}}
 function downloadFile(name,content,type){const blob=new Blob([content],{type});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);}
 async function exportBackup(){if(busy)return;try{const latest=await readState();const payload={format:'MINI_EXPENSE_BACKUP',exportedAt:new Date().toISOString(),data:latest};downloadFile(`Money-backup-${localDate()}.json`,JSON.stringify(payload,null,2),'application/json');if(await commit(s=>{s.meta.lastExport=localDate();})){render();notify('已產生備份檔，請確認儲存位置。');}}catch(e){notify(e.message||'備份匯出失敗。',true);}}
@@ -380,7 +400,7 @@ document.addEventListener('click',async e=>{const b=e.target.closest('button');i
 });
 document.addEventListener('input',e=>{const el=e.target;if(el.id==='entry-note')draft.note=el.value;if(el.id==='entry-date'&&dateOK(el.value)){chooseDate(el.value);syncEntry();}if(el.name==='color'&&modal.contains(el))syncSwatches(el);});
 document.addEventListener('change',e=>{if(e.target.id==='review-month'&&dateOK(e.target.value+'-01')){selectMonth(e.target.value);render();}if(e.target.name==='color'&&modal.contains(e.target))syncSwatches(e.target);if(e.target.id==='entry-date'){if(dateOK(e.target.value)){chooseDate(e.target.value);}else{e.target.value=draft.date;}syncEntry();}});
-document.addEventListener('keydown',e=>{if(!state||tab!=='entry'||modal.open||busy||e.altKey||e.ctrlKey||e.metaKey||['INPUT','TEXTAREA','SELECT','BUTTON'].includes(e.target.tagName))return;if(/^\d$/.test(e.key)){e.preventDefault();digit(e.key);}else if(e.key==='Backspace'){e.preventDefault();digit('back');}else if(e.key==='Enter'){e.preventDefault();save();}});
+document.addEventListener('keydown',e=>{if(!state||tab!=='entry'||modal.open||busy||e.altKey||e.ctrlKey||e.metaKey||['INPUT','TEXTAREA','SELECT','BUTTON'].includes(e.target.tagName))return;if(/^\d$/.test(e.key)||e.key==='+'){e.preventDefault();digit(e.key);}else if(e.key==='Backspace'){e.preventDefault();digit('back');}else if(e.key==='Enter'){e.preventDefault();save();}});
 modal.addEventListener('submit',async e=>{e.preventDefault();if(busy)return;const form=e.target, data=new FormData(form);if(form.id==='category-form'){
  const key=form.dataset.id,name=String(data.get('name')||'').trim(),color=String(data.get('color'));if(!name||name.length>20||!colorOK(color)){formError('請輸入有效的類別名稱及顏色。');return;}if(state.categories.some(c=>c.name===name&&c.id!==key)){formError('已有相同名稱的類別，請換一個名稱。');return;}const newKey=key||id();if(await commit(s=>{if(s.categories.some(c=>c.name===name&&c.id!==key))throw Error('已有相同名稱的類別。');if(key){const c=s.categories.find(c=>c.id===key);if(!c)throw Error('找不到類別。');if(key!==UNC)c.name=name;c.color=color;}else{s.categories.push({id:newKey,name,color,archived:false});}})){if(!key&&tab==='entry')draft.categoryId=newKey;modal.close();render();notify(key?'類別已更新':'類別已新增');}
  }else if(form.id==='record-form'){
