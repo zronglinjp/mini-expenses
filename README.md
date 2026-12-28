@@ -1,4 +1,4 @@
-# MINI. 極簡記帳 — v1.0.0
+# Money 記帳 — v1.2.0
 
 只記錄日圓（JPY）支出，無收入、無登入、無第三方 API、無廣告或分析工具。首次使用沒有示範記帳資料。
 
@@ -10,7 +10,7 @@
 4. 在 GitHub repository 內選 Settings → Pages → Build and deployment → Deploy from a branch；Branch 選 `main`、資料夾選 `/ (root)`，按 Save。
 5. 等部署狀態成功後，使用 Pages 設定頁面所顯示的 HTTPS 網址（通常為 `https://你的帳號.github.io/mini-expenses/`）。
 6. 在 iPhone Safari 開啟該網址，分享 → 加入主畫面（Add to Home Screen），若有「作為 Web App 開啟」選項，打開它，再按加入。
-7. 從主畫面的 MINI icon 開啟。建議先用一筆測試資料確認儲存、關閉後重開、飛航模式（先在線成功開啟並等待離線資源載入）與備份功能。確認後可刪除測試資料，再正式使用。
+7. 從主畫面的 Money icon 開啟。建議先用一筆測試資料確認儲存、關閉後重開、飛航模式（先在線成功開啟並等待離線資源載入）與備份功能。確認後可刪除測試資料，再正式使用。
 
 官方指引：
 - https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site
@@ -26,7 +26,7 @@ GitHub Pages 公開的是程式檔案，不是記帳資料。只要不自行把�
 python3 -m http.server 8000
 ```
 
-在電腦瀏覽器打開 `http://localhost:8000/`。Service Worker 需要 HTTPS 或 localhost 安全環境；Mac 的區網 HTTP 位址通常不符合。直接雙擊 index.html 不是正式部署方式。另附 MINI-preview.html 可快速試用，但不保存資料，不可當正式記帳本。
+在電腦瀏覽器打開 `http://localhost:8000/`。Service Worker 需要 HTTPS 或 localhost 安全環境；Mac 的區網 HTTP 位址通常不符合。直接雙擊 index.html 不是正式部署方式。正式使用請從已部署的 HTTPS 網址開啟。
 
 ## 3. 功能
 
@@ -53,10 +53,25 @@ python3 -m http.server 8000
 2. 使用這份原始碼作為基礎，請 ChatGPT 修改。不要另起一個不同的資料庫。
 3. 更新 `app.js` 與 `sw.js` 的 VERSION（例如 `1.0.1`），保留 DB_NAME、origin、manifest id 及部署網址；若需修改資料結構，撰寫向後相容的 schema migration，再以測試帳本檢查，勿直接刪除資料庫。不要只改版本號而忘記更新 SW 快取版本。
 4. 在原本 GitHub repository 替換有變動的檔案並 commit；不需重建 repository 或改網址。
-5. iPhone 連線開啟 App，若看到「新版已準備好」按更新，或由設定 → 檢查更新觸發。新版 Service Worker 只移除 MINI 舊版程式快取，不移除 IndexedDB。
+5. iPhone 連線開啟 App，若看到「新版已準備好」按更新，或由設定 → 檢查更新觸發。新版 Service Worker 只移除 Money 舊版程式快取，不移除 IndexedDB。
 6. 測試舊記錄、分類和合計仍正確。
 
-## 6. 驗證範圍與未確認項目
+## 6. V1.1.0 更新
+
+- App 改名 Money，橘底白色日圓符號。保留原本 manifest ID、資料庫名稱、schema、備份格式及網址。
+- 補記時，儲存後保留手動選擇的日期；按「回到今天」恢復今天。完整重新載入時預設今天。
+- 日期下方的摘要會顯示所選日期的支出。
+- iOS 可能保留既有主畫面圖示與名稱。請先匯出 JSON 到 iCloud Drive，確認檔案存在，才考慮重新加入主畫面。優先保留原 App，驗證新 App 的資料或成功還原後再移除舊圖示。
+
+## 7. V1.2.0 更新
+
+- App icon 套用選定的 A — Rounded 白色圓角日圓符號，底色 `#FF9500`。四個尺寸圖示一併更新。
+- 記帳頁面限制日期輸入框的觸控區域，齒輪按鈕具有獨立 44 × 44 px 區域及較高的圖層順序。
+- 設定頁面關閉時返回進入設定前的 Tab，保留日期、輸入草稿、所選月份及篩選狀態。
+- 保留 V1.1 的連續補記日期功能、資料庫名稱、版本、資料結構、manifest ID 及 JSON 備份格式。
+- 已安裝 App 的圖示可能仍由 iOS 快取。先匯出 JSON 備份，驗證新版記錄，再視需要重新加入主畫面；不要為了換 icon 直接刪除原 App。
+
+## 8. 驗證範圍與未確認項目
 
 - JavaScript 及 Service Worker 語法已檢查。
 - 以 Chromium 的內嵌預覽模式測試：記帳、類別新增改名排序封存、篩選、月份切換、編輯刪除、JSON/CSV 匯出、無效備份拒絕、還原流程及小尺寸版面。
