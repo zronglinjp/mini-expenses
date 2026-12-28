@@ -1,8 +1,8 @@
 // Update VERSION with every release; do not delete or rename the IndexedDB database.
-const VERSION = '1.2.0';
+const VERSION = '2.0.0';
 const PREFIX = 'mini-expense-shell:' + self.registration.scope + ':';
 const CACHE = PREFIX + VERSION;
-const SHELL = ['./', './index.html', './styles.css', './app.js', './manifest.webmanifest', './icon-180.png', './icon-192.png', './icon-512.png', './icon-maskable-512.png'];
+const SHELL = ['./', './index.html', './styles.css', './app.js', './cloud-sync.js', './manifest.webmanifest', './icon-180.png', './icon-192.png', './icon-512.png', './icon-maskable-512.png'];
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE);

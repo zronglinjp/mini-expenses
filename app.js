@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-const VERSION = '1.2.0';
+const VERSION = '2.0.0';
 const DB_NAME = 'mini-expenses-jpy'; // Never rename on ordinary updates.
 const DB_VERSION = 1;
 const SCHEMA = 1;
@@ -19,7 +19,7 @@ const icons = {
  left:'<path d="m15 6-6 6 6 6"/>', right:'<path d="m9 6 6 6-6 6"/>', up:'<path d="m6 15 6-6 6 6"/>', down:'<path d="m6 9 6 6 6-6"/>', close:'<path d="m6 6 12 12M18 6 6 18"/>',
  download:'<path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>', upload:'<path d="M12 16V4m-5 5 5-5 5 5M4 16v4h16v-4"/>',
  file:'<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z"/><path d="M14 3v6h6M8 13h8m-8 4h8"/>', shield:'<path d="m12 3 8 3v6c0 5-4 8-8 10-4-2-8-5-8-10V6Z"/><path d="m8 12 3 3 5-6"/>',
- refresh:'<path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.8 8a7 7 0 0 1 11.6-2L20 9M4 15l2.6 3A7 7 0 0 0 18.2 16"/>', wallet:'<rect x="3" y="5" width="18" height="15" rx="3"/><path d="M21 10h-6a2 2 0 0 0 0 4h6M15 12h.01"/>'
+ cloud:'<path d="M6 18a4 4 0 1 1 .3-8 6 6 0 0 1 11.4-1A4.5 4.5 0 1 1 18 18Z"/>', refresh:'<path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.8 8a7 7 0 0 1 11.6-2L20 9M4 15l2.6 3A7 7 0 0 0 18.2 16"/>', wallet:'<rect x="3" y="5" width="18" height="15" rx="3"/><path d="M21 10h-6a2 2 0 0 0 0 4h6M15 12h.01"/>'
 };
 const icon = (name, cls='') => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]||''}</svg>`;
 const esc = s => String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -78,13 +78,124 @@ function transaction(transform){return new Promise((resolve,reject)=>{
  req.onsuccess=()=>{try{ const base=req.result===undefined?defaultState():validate(req.result);next=validate(transform(base)||base);store.put(next,'current');}catch(e){problem=e;tx.abort();}};
  tx.oncomplete=()=>resolve(next);tx.onabort=()=>reject(problem||tx.error||Error('資料未能儲存。'));tx.onerror=()=>{};
  });}
+
+// Cloud metadata is a separate key in the EXISTING ledger store. No schema migration or clearing.
+const CLOUD_KEY='cloud-sync-v2';
+let cloudMeta=null, cloudConn=null, cloudUser=null, cloudLoading=false, cloudAuthReady=false;
+let cloudRunning=false, cloudSigning=false, cloudTimer=null, cloudError='', cloudConflict=null, cloudVerified=false, cloudRefresh=false;
+function cloudRead(){return new Promise((resolve,reject)=>{
+ const tx=db.transaction('ledger','readonly'),st=tx.objectStore('ledger'),a=st.get('current'),b=st.get(CLOUD_KEY);
+ tx.oncomplete=()=>{try{resolve({data:validate(a.result),meta:b.result||null});}catch(e){reject(e);}};tx.onabort=()=>reject(tx.error||Error('讀取同步狀態失敗。'));tx.onerror=()=>{};
+});}
+function cloudApply(before,result,uid){return new Promise((resolve,reject)=>{
+ const tx=db.transaction('ledger','readwrite'),st=tx.objectStore('ledger'),a=st.get('current'),b=st.get(CLOUD_KEY);let data,meta,problem;
+ let count=0;const ready=()=>{if(++count!==2)return;try{
+  const now=validate(a.result), currentMeta=b.result||null;
+  if((currentMeta?.owner||null)!==(before.meta?.owner||null)||(currentMeta?.revision||0)!==(before.meta?.revision||0))throw Error('另一個視窗正在同步，稍後會重試。');
+  if(cloudUser?.uid!==uid)throw Error('登入狀態改變，已保留本機資料。');
+  // Rebase changes typed while the network transaction was in flight; never drop a new local entry.
+  data=MoneySync.same(now,before.data)?clone(result.data):MoneySync.merge(before.data,now,result.data,'local').data;
+  data.meta.lastExport=now.meta.lastExport;data=validate(data);
+  meta={owner:uid,revision:result.revision,base:result.data,lastSync:new Date().toISOString()};
+  st.put(data,'current');st.put(meta,CLOUD_KEY);
+ }catch(e){problem=e;tx.abort();}};a.onsuccess=ready;b.onsuccess=ready;
+ tx.oncomplete=()=>resolve({data,meta});tx.onabort=()=>reject(problem||tx.error||Error('本機同步狀態未能保存。'));tx.onerror=()=>{};
+});}
+function cloudPending(){return !!state&&(!cloudMeta?.base||!MoneySync.same(state,cloudMeta.base));}
+function cloudStatus(){
+ if(PREVIEW)return '預覽模式';
+ if(cloudError)return cloudError;
+ if(cloudLoading||cloudSigning)return '正在連接 Google…';
+ if(!navigator.onLine)return cloudPending()?'離線 · 本機已儲存，等待同步':'離線 · 已保留上次同步資料';
+ if(!cloudUser)return cloudAuthReady?'尚未登入 · 本機儲存':'尚未連線 · 本機儲存';
+ if(cloudRunning)return '正在同步…';
+ if(cloudPending())return '本機已儲存 · 等待同步';
+ if(!cloudVerified)return '等待確認雲端資料';
+ return '雲端已同步';
+}
+function cloudUI(){
+ const label=$('#cloud-status');if(label){label.textContent=cloudStatus();label.dataset.status=cloudError?'error':cloudVerified&&!cloudPending()&&navigator.onLine?'ok':'pending';}
+ if(tab==='settings'&&!modal.open&&!busy&&!screen.contains(document.activeElement))render();
+ else if(tab==='settings'&&!modal.open&&!busy){const active=document.activeElement;if(!['INPUT','TEXTAREA','SELECT'].includes(active?.tagName)){render();}}
+}
+function cloudSettings(){
+ const status=esc(cloudStatus()),email=cloudUser?.email?esc(cloudUser.email):'';
+ const last=cloudMeta?.lastSync?esc(new Date(cloudMeta.lastSync).toLocaleString('zh-TW')):'尚未成功同步';
+ return `<h2 class="block-title">帳號與雲端同步</h2><div class="panel cloud-panel"><div class="cloud-detail"><span class="cloud-indicator ${cloudVerified&&!cloudPending()&&navigator.onLine&&!cloudError?'ok':''}"></span><div><strong>${status}</strong>${email?`<p>${email}</p>`:''}<p>上次成功同步：${last}</p></div></div>${cloudUser?settingRow('refresh','立即同步','合併本機及雲端記帳','cloud-now',cloudRunning||cloudSigning):settingRow('cloud','使用 Google 帳號登入','登入後自動同步所有記帳及類別','cloud-login',cloudLoading||cloudSigning)}${cloudConflict?settingRow('shield','處理同步衝突','請先匯出備份，再選擇衝突項目的版本','cloud-conflict'):''}${cloudUser?settingRow('close','登出 Google','本機資料保留，暫停同步','cloud-logout',cloudRunning||cloudSigning):''}</div><p class="hint">只有已成功同步的資料才能在重新安裝後找回。離線仍可記帳；網路恢復且 App 開啟時自動同步。建議繼續保留 JSON 備份。</p>`;
+}
+function cloudMessage(e){
+ const code=e?.code||'';
+ if(code==='money/conflict')return e.message;
+ if(code==='permission-denied'||code==='firestore/permission-denied')return '同步權限不足：請確認登入的是安全規則中指定的 Gmail。';
+ if(code==='auth/popup-blocked'||code==='auth/popup-closed-by-user'||code==='auth/cancelled-popup-request')return 'Google 登入視窗被關閉或阻擋，請重試。';
+ if(code==='auth/unauthorized-domain')return '此網域未在 Firebase Authentication 授權。';
+ if(code==='auth/operation-not-allowed')return '請先在 Firebase 啟用 Google 登入。';
+ if(code==='unavailable'||code==='deadline-exceeded'||code==='auth/network-request-failed')return '網路或雲端暫時無法連線，本機資料仍保留。';
+ if(code==='resource-exhausted')return 'Firebase 免費用量暫時達上限，本機資料仍保留。';
+ return e?.message?String(e.message).slice(0,200):'同步未完成，本機資料仍保留。';
+}
+async function initCloud(){
+ if(PREVIEW||cloudConn||cloudLoading||!navigator.onLine)return;
+ cloudLoading=true;cloudUI();
+ try{cloudConn=await MoneySync.connect();cloudConn.listen(user=>{cloudUser=user;cloudAuthReady=true;cloudVerified=false;cloudError='';cloudConflict=null;cloudUI();if(user)scheduleCloud(50);});}
+ catch(e){cloudError='無法載入 Google 雲端服務，請連網後重試。';}
+ finally{cloudLoading=false;cloudUI();}
+}
+function scheduleCloud(delay=900){
+ if(PREVIEW)return;clearTimeout(cloudTimer);
+ if(!cloudUser||!navigator.onLine||document.hidden){cloudUI();return;}
+ cloudTimer=setTimeout(()=>syncCloud(),delay);
+}
+async function loginCloud(){
+ if(PREVIEW||cloudSigning)return;
+ if(!navigator.onLine){notify('請先連上網路再登入。',true);return;}
+ if(!cloudConn){cloudError='';await initCloud();if(cloudConn)notify('Google 登入已就緒，請再點一次登入。');return;}
+ cloudSigning=true;cloudError='';cloudUI();
+ try{await cloudConn.login();notify('Google 登入成功，正在確認雲端帳本。');}
+ catch(e){cloudError=cloudMessage(e);notify(cloudError,true);}
+ finally{cloudSigning=false;cloudUI();if(cloudUser)scheduleCloud(50);}
+}
+async function logoutCloud(){
+ if(!cloudConn||cloudRunning||cloudSigning)return;
+ if(!window.confirm('登出後會停止雲端同步，但本機記帳仍保留。尚未同步的資料可能無法在其他裝置取回。確定登出？'))return;
+ cloudSigning=true;clearTimeout(cloudTimer);try{await cloudConn.logout();cloudVerified=false;notify('已登出，本機資料保留。');}catch(e){notify(cloudMessage(e),true);}finally{cloudSigning=false;cloudUI();}
+}
+async function syncCloud(preference=null,manual=false){
+ if(!cloudConn||!cloudUser||!navigator.onLine||PREVIEW){if(manual)notify('請先連上網路並登入 Google。',true);return;}
+ if(cloudRunning||cloudSigning||loadFailed)return;
+ if(busy||modal.open){scheduleCloud(1200);return;}
+ if(cloudConflict&&!preference)return;
+ cloudRunning=true;cloudError='';cloudVerified=false;cloudUI();const user=cloudUser;
+ const run=async()=>{
+  const before=await cloudRead();cloudMeta=before.meta;
+  const result=await MoneySync.exchange(cloudConn,user,before.data,before.meta,defaultState,validate,preference);
+  const applied=await cloudApply(before,result,user.uid);
+  // Read the current ledger after applying, in case a local save has just committed.
+  const latest=await cloudRead();state=latest.data;cloudMeta=latest.meta;
+  cloudVerified=true;cloudConflict=null;cloudError='';cloudRefresh=true;
+  if(!modal.open&&!busy&&!['entry-note','entry-date','review-month'].includes(document.activeElement?.id)){render();cloudRefresh=false;}else syncEntry();
+  if(manual)notify(cloudPending()?'已合併，尚有新記帳等待同步。':'雲端同步完成。');
+ };
+ try{if(navigator.locks?.request)await navigator.locks.request('money-ledger-cloud-v2',run);else await run();}
+ catch(e){cloudVerified=false;cloudError=cloudMessage(e);cloudConflict=e.code==='money/conflict'?e.conflicts:null;if(manual||cloudConflict)notify(cloudError,true);}
+ finally{cloudRunning=false;cloudUI();if(!cloudError&&cloudPending())scheduleCloud(700);}
+}
+function showCloudConflict(){
+ if(!cloudConflict)return;
+ const descriptions=cloudConflict.slice(0,20).map(c=>{const describe=x=>!x?'（已刪除）':c.type==='支出'?`${esc(x.date)} · ${money(x.amount)}${x.note?' · '+esc(x.note):''}`:esc(x.name);return `<p class="hint">${esc(c.type)}：本機 ${describe(c.local)}<br>雲端 ${describe(c.remote)}</p>`;}).join('');
+ sheet('處理同步衝突',`<p class="subtext">${cloudConflict.length} 個項目在兩端都有不同變更。未衝突項目仍會合併。請先匯出完整備份；以下選擇僅適用於衝突項目。</p>${descriptions}${cloudConflict.length>20?'<p class="hint">另有其他衝突項目。</p>':''}<button class="primary" data-action="cloud-keep-local">衝突項目保留本機版本</button><button class="secondary" data-action="cloud-keep-remote">衝突項目保留雲端版本</button><button class="secondary" data-action="close-modal">取消，稍後處理</button>`);
+}
+window.addEventListener('online',()=>{if(!cloudConn)initCloud();else scheduleCloud(100);cloudUI();});
+window.addEventListener('offline',()=>{cloudVerified=false;cloudUI();});
+setInterval(()=>{if(!PREVIEW&&!document.hidden&&navigator.onLine&&state){if(!cloudConn)initCloud();else if(cloudUser&&!cloudRunning&&!cloudConflict)scheduleCloud(100);}},60000);
+
 function readState(){return new Promise((resolve,reject)=>{
  if(PREVIEW){resolve(state);return;}
  const tx=db.transaction('ledger','readonly'),req=tx.objectStore('ledger').get('current');
  req.onsuccess=()=>{try{if(req.result===undefined)throw Error('找不到資料庫。');resolve(validate(req.result));}catch(e){reject(e);}};req.onerror=()=>reject(req.error);
  });}
 async function commit(transform){if(busy||loadFailed)return false;busy=true;const activeSubmit=$('button[type=submit]',modal);if(activeSubmit)activeSubmit.disabled=true;const save=$('#save');if(save)save.disabled=true;
- try{state=await transaction(transform);return true;}catch(e){notify(e.message||'儲存失敗，請重試。',true);return false;}finally{busy=false;if(activeSubmit)activeSubmit.disabled=false;syncEntry();}}
+ try{state=await transaction(transform);if(!PREVIEW)scheduleCloud();return true;}catch(e){notify(e.message||'儲存失敗，請重試。',true);return false;}finally{busy=false;if(activeSubmit)activeSubmit.disabled=false;syncEntry();}}
 function failScreen(msg){screen.className='screen';nav.hidden=true;screen.innerHTML=`<div class="loading"><strong>Money</strong><p>${esc(msg)}</p><button class="secondary" data-action="reload">重新開啟</button><p>未自動清除任何既有資料。</p></div>`;}
 const iconButton=(ico,action,label,disabled=false)=>`<button class="icon-btn" data-action="${action}" aria-label="${esc(label)}" ${disabled?'disabled':''}>${icon(ico)}</button>`;
 const heading=(name,subtitle,action='settings')=>`<header class="top"><div><h1 class="page-title">${name}</h1><p class="eyebrow">${subtitle}</p></div>${action==='settings'?iconButton('gear','settings','設定'):iconButton('close','close-settings','返回上一頁')}</header>`;
@@ -93,13 +204,13 @@ function render(){if(!state||loadFailed)return;screen.className='screen '+tab;sc
 function entryHTML(){
  const active=state.categories.filter(c=>!c.archived);if(!active.some(c=>c.id===draft.categoryId))draft.categoryId=UNC;
  const dayRecords=state.records.filter(r=>r.date===draft.date);
- return `<header class="top"><div><h1 class="brand">Money</h1><p class="eyebrow">DAILY EXPENSES</p></div><div class="top-actions"><div class="date-controls"><label class="date-chip">${icon('calendar')}<span id="date-label">${esc(dateLabel(draft.date))}</span><input id="entry-date" aria-label="記帳日期" type="date" min="1900-01-01" max="9999-12-31" value="${esc(draft.date)}"></label><button id="today-reset" class="today-reset" data-action="today" ${draft.date===localDate()?'hidden':''}>回到今天</button></div>${iconButton('gear','settings','設定')}</div></header>
+ return `<header class="top"><div><h1 class="brand">Money</h1><p class="eyebrow" id="cloud-status" data-status="${cloudError?'error':cloudVerified&&!cloudPending()&&navigator.onLine?'ok':'pending'}">${esc(cloudStatus())}</p></div><div class="top-actions"><div class="date-controls"><label class="date-chip">${icon('calendar')}<span id="date-label">${esc(dateLabel(draft.date))}</span><input id="entry-date" aria-label="記帳日期" type="date" min="1900-01-01" max="9999-12-31" value="${esc(draft.date)}"></label><button id="today-reset" class="today-reset" data-action="today" ${draft.date===localDate()?'hidden':''}>回到今天</button></div>${iconButton('gear','settings','設定')}</div></header>
  <div class="amount"><div class="amount-label">支出金額 · JPY</div><div id="amount-box" class="amount-display"><span class="yen">¥</span><output id="amount" aria-live="polite">0</output></div></div>
  <div class="section-label"><span>消費類別</span><span class="small">選填 · 可事後修改</span></div><div class="cat-grid" aria-label="消費類別">${active.map(c=>`<button class="cat-chip" data-cat="${esc(c.id)}" aria-pressed="${c.id===draft.categoryId}" title="${esc(c.name)}">${dot(c.color)}<span>${esc(c.name)}</span></button>`).join('')}<button class="cat-chip add" data-action="add-category">＋ 新增</button></div>
  <label class="note-wrap">${icon('note')}<input id="entry-note" type="text" maxlength="200" autocomplete="off" aria-label="備註" placeholder="新增備註（選填）" value="${esc(draft.note)}"></label>
  <div class="key-area"><div class="keypad" aria-label="數字鍵盤">${['1','2','3','4','5','6','7','8','9','00','0','back'].map(k=>`<button class="key ${k==='00'||k==='back'?'mod':''}" data-key="${k}" ${k==='back'?'aria-label="刪除末位"':''}>${k==='back'?icon('backspace'):k}</button>`).join('')}</div><button id="save" class="primary save" data-action="save">${icon('check')} 記下這筆支出</button><p id="day-summary" class="today-line" data-date="${draft.date}">${esc(draft.date===localDate()?'今日':dateLabel(draft.date))}已記帳 ${dayRecords.length} 筆　·　${money(sum(dayRecords))}</p></div>`;
 }
-function syncEntry(){if(tab!=='entry')return;const out=$('#amount');if(!out)return;out.value=Number(draft.amount||0).toLocaleString('ja-JP');out.textContent=out.value;$('#amount-box').classList.toggle('long',draft.amount.length>=7);$('#save').disabled=busy||loadFailed||!Number(draft.amount);screen.querySelectorAll('[data-cat]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.cat===draft.categoryId)));const label=$('#date-label');if(label)label.textContent=dateLabel(draft.date);const dateInput=$('#entry-date');if(dateInput&&dateInput.value!==draft.date)dateInput.value=draft.date;const reset=$('#today-reset');if(reset)reset.hidden=draft.date===localDate();const summary=$('#day-summary');if(summary&&summary.dataset.date!==draft.date){const list=state.records.filter(r=>r.date===draft.date);summary.dataset.date=draft.date;summary.textContent=`${draft.date===localDate()?'今日':dateLabel(draft.date)}已記帳 ${list.length} 筆　·　${money(sum(list))}`;}}
+function syncEntry(){if(tab!=='entry')return;const out=$('#amount');if(!out)return;out.value=Number(draft.amount||0).toLocaleString('ja-JP');out.textContent=out.value;$('#amount-box').classList.toggle('long',draft.amount.length>=7);$('#save').disabled=busy||loadFailed||!Number(draft.amount);screen.querySelectorAll('[data-cat]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.cat===draft.categoryId)));const label=$('#date-label');if(label)label.textContent=dateLabel(draft.date);const dateInput=$('#entry-date');if(dateInput&&dateInput.value!==draft.date)dateInput.value=draft.date;const reset=$('#today-reset');if(reset)reset.hidden=draft.date===localDate();const summary=$('#day-summary');if(summary){const list=state.records.filter(r=>r.date===draft.date);summary.dataset.date=draft.date;summary.textContent=`${draft.date===localDate()?'今日':dateLabel(draft.date)}已記帳 ${list.length} 筆　·　${money(sum(list))}`;}}
 function reviewHTML(){
  const records=state.records.filter(r=>r.date.startsWith(month)).sort((a,b)=>b.date.localeCompare(a.date)||b.createdAt-a.createdAt||b.id.localeCompare(a.id));const total=sum(records), prior=sum(state.records.filter(r=>r.date.startsWith(shiftMonth(month,-1))));const [y,m]=month.split('-').map(Number);
  const groups=state.categories.map(c=>({...c,total:sum(records.filter(r=>r.categoryId===c.id))})).filter(c=>c.total>0).sort((a,b)=>b.total-a.total);
@@ -120,7 +231,7 @@ function categoriesHTML(){
  return `${heading('我的類別','YOUR CATEGORIES')}<p class="subtext">按照自己的消費習慣，新增、改名或排序。修改類別會同步反映在過去的記帳明細。</p><div class="action-row"><button class="primary" data-action="add-category">${icon('plus')} 新增類別</button></div><h2 class="block-title">使用中 <small>${active.length} 個類別</small></h2><div class="panel cat-manager">${active.map(row).join('')}</div>${archived.length?`<h2 class="block-title">已封存 <small>歷史記錄仍保留</small></h2><div class="panel">${archived.map(row).join('')}</div>`:''}<p class="hint">不再使用的類別可以封存，讓首頁保持簡潔，不會刪除舊記帳。</p>`;
 }
 function settingRow(ico,title,desc,action,disabled=false){return `<button class="item setting-row" data-action="${action}" ${disabled?'disabled':''}><span class="item-main"><span class="setting-icon">${icon(ico)}</span><span><span class="item-title">${title}</span><span class="item-meta" style="display:block">${desc}</span></span></span>${icon('right','chev')}</button>`;}
-function settingsHTML(){const stat=storageStatus==='granted'?'瀏覽器已授予持久儲存':storageStatus==='denied'?'尚未授予，請定期備份':'視瀏覽器支援而定';return `${heading('設定','PREFERENCES','entry')}<h2 class="block-title">資料與備份</h2><div class="panel">${settingRow('download','匯出完整備份','JSON · 記帳資料及所有類別','backup')}${settingRow('upload','還原備份','讀取 JSON 檔案，確認後取代目前資料','restore')}${settingRow('file','匯出 CSV','Excel / Numbers 可開啟','csv')}</div><p class="hint">${state.records.length} 筆支出 · ${state.categories.length} 個類別<br>${state.meta.lastExport?'最近匯出：'+esc(state.meta.lastExport):'尚未匯出過完整備份'}<br>備份請存到 iCloud Drive 或其他安全的位置。JSON 才能完整還原，CSV 適合整理分析。</p><h2 class="block-title">本機儲存</h2><div class="panel">${settingRow('shield','申請持久儲存',stat,'persist',PREVIEW||!navigator.storage?.persist)}</div><p class="hint">不需登入、不上傳帳務，也沒有廣告或追蹤。iOS 仍可能清除網站資料，換手機或刪除 App 前請先備份。</p><h2 class="block-title">App</h2><div class="panel">${settingRow('refresh','檢查更新','更新介面與功能，不會清除記帳資料','check-update',PREVIEW)}</div><div class="version"><span>Money · JPY ONLY</span><span>v${VERSION}</span></div>`;}
+function settingsHTML(){const stat=storageStatus==='granted'?'瀏覽器已授予持久儲存':storageStatus==='denied'?'尚未授予，請定期備份':'視瀏覽器支援而定';return `${heading('設定','PREFERENCES','entry')}${cloudSettings()}<h2 class="block-title">資料與備份</h2><div class="panel">${settingRow('download','匯出完整備份','JSON · 記帳資料及所有類別','backup')}${settingRow('upload','還原備份','讀取 JSON 檔案，確認後取代目前帳本','restore')}${settingRow('file','匯出 CSV','Excel / Numbers 可開啟','csv')}</div><p class="hint">${state.records.length} 筆支出 · ${state.categories.length} 個類別<br>${state.meta.lastExport?'最近匯出：'+esc(state.meta.lastExport):'尚未匯出過完整備份'}<br>備份請存到 iCloud Drive 或其他安全的位置。JSON 才能完整還原，CSV 適合整理分析。</p><h2 class="block-title">本機儲存</h2><div class="panel">${settingRow('shield','申請持久儲存',stat,'persist',PREVIEW||!navigator.storage?.persist)}</div><p class="hint">未登入時僅在本機儲存。登入後將帳本同步至你的 Firebase 帳號，沒有廣告或 Analytics。換手機或刪除 App 前請先確認已同步並備份。</p><h2 class="block-title">App</h2><div class="panel">${settingRow('refresh','檢查更新','更新介面與功能，不會清除記帳資料','check-update',PREVIEW)}</div><div class="version"><span>Money · JPY ONLY</span><span>v${VERSION}</span></div>`;}
 function sheet(title,body){modal.innerHTML=`<div class="sheet"><div class="sheet-top"><h2 id="modal-title">${title}</h2><button class="sheet-close" data-action="close-modal" aria-label="關閉">${icon('close')}</button></div>${body}</div>`;if(!modal.open)modal.showModal();}
 function formError(message){let e=$('.form-error',modal);if(e){e.hidden=false;e.textContent=message;}}
 function openCategory(key=null){const c=key?categoryOf(key):null;const picked=c?.color||PALETTE[(state.categories.length-1)%PALETTE.length];
@@ -138,8 +249,8 @@ async function exportBackup(){if(busy)return;try{const latest=await readState();
 function csvCell(s){let v=String(s);if(/^[\s]*[=+\-@\t\r\n]/.test(v))v="'"+v;return '"'+v.replace(/"/g,'""')+'"';}
 async function exportCSV(){try{const latest=await readState();const map=new Map(latest.categories.map(c=>[c.id,c.name]));const lines=[['日期','類別','金額 (JPY)','備註'].map(csvCell).join(',')];latest.records.slice().sort((a,b)=>a.date.localeCompare(b.date)||a.createdAt-b.createdAt).forEach(r=>lines.push([r.date,map.get(r.categoryId),r.amount,r.note].map(csvCell).join(',')));downloadFile(`Money-expenses-${localDate()}.csv`,'\uFEFF'+lines.join('\r\n'),'text/csv;charset=utf-8');notify('已產生 CSV 檔。');}catch(e){notify('CSV 匯出失敗。',true);}}
 let restoreData=null;
-$('#restore-file').addEventListener('change',async e=>{const file=e.target.files?.[0];e.target.value='';if(!file)return;restoreData=null;try{if(file.size>80*1024*1024)throw Error('備份檔過大。');const obj=JSON.parse(await file.text());if(obj.format!=='MINI_EXPENSE_BACKUP')throw Error('請選擇 Money 或舊版 MINI 匯出的 JSON 完整備份。');restoreData=validate(obj.data);sheet('確認還原備份',`<p class="subtext">此備份有 ${restoreData.records.length} 筆支出、${restoreData.categories.length} 個類別。</p><p class="hint">還原會取代目前所有 ${state.records.length} 筆支出和類別。建議先匯出目前資料。若不確定，請取消。</p><button class="primary" data-action="confirm-restore">確認取代並還原</button><button class="secondary" data-action="close-modal">取消</button>`);}catch(e){notify(e.message||'無法讀取備份檔。',true);}});
-modal.addEventListener('close',()=>{restoreData=null;});
+$('#restore-file').addEventListener('change',async e=>{const file=e.target.files?.[0];e.target.value='';if(!file)return;restoreData=null;try{if(file.size>80*1024*1024)throw Error('備份檔過大。');const obj=JSON.parse(await file.text());if(obj.format!=='MINI_EXPENSE_BACKUP')throw Error('請選擇 Money 或舊版 MINI 匯出的 JSON 完整備份。');restoreData=validate(obj.data);sheet('確認還原備份',`<p class="subtext">此備份有 ${restoreData.records.length} 筆支出、${restoreData.categories.length} 個類別。</p><p class="hint">還原會取代目前所有 ${state.records.length} 筆支出和類別。已啟用雲端同步時，這些變更也會同步至雲端。請先匯出目前資料；若不確定，請取消。</p><button class="primary" data-action="confirm-restore">確認取代並還原</button><button class="secondary" data-action="close-modal">取消</button>`);}catch(e){notify(e.message||'無法讀取備份檔。',true);}});
+modal.addEventListener('close',()=>{restoreData=null;if(cloudRefresh&&!busy){render();cloudRefresh=false;}});
 modal.addEventListener('cancel',e=>{if(busy)e.preventDefault();});
 modal.addEventListener('click',e=>{if(e.target===modal&&!busy)modal.close();});
 async function requestPersist(){try{storageStatus=await navigator.storage.persist()?'granted':'denied';render();notify(storageStatus==='granted'?'已授予持久儲存，仍建議定期備份。':'未授予持久儲存，請定期備份。');}catch(e){notify('此瀏覽器無法申請持久儲存。',true);}}
@@ -155,7 +266,7 @@ async function action(name,btn){switch(name){
  case 'confirm-delete':{const key=btn.dataset.id;if(await commit(s=>{s.records=s.records.filter(r=>r.id!==key);})){modal.close();render();notify('已刪除支出');}break;}
  case 'backup':await exportBackup();break;case 'restore':$('#restore-file').click();break;case 'csv':await exportCSV();break;
  case 'confirm-restore':{if(!restoreData)break;const payload=clone(restoreData);if(await commit(()=>payload)){modal.close();resetDraft();month=thisMonth();filter=null;render();notify('備份已還原');}break;}
- case 'persist':await requestPersist();break;case 'check-update':await checkUpdate();break;
+ case 'cloud-login':await loginCloud();break;case 'cloud-logout':await logoutCloud();break;case 'cloud-now':await syncCloud(null,true);break;case 'cloud-conflict':showCloudConflict();break;case 'cloud-keep-local':case 'cloud-keep-remote':if(window.confirm('確定處理衝突？未衝突項目將繼續合併。')){modal.close();await syncCloud(name==='cloud-keep-local'?'local':'remote',true);}break;case 'persist':await requestPersist();break;case 'check-update':await checkUpdate();break;
  case 'update':if(waitingWorker&&!busy){if(draft.amount||draft.note){if(!window.confirm('目前有未儲存的輸入，更新會清除此筆草稿。仍要更新？'))break;}applyingUpdate=true;waitingWorker.postMessage({type:'SKIP_WAITING'});}break;
  }}
 document.addEventListener('click',async e=>{const b=e.target.closest('button');if(!b||b.disabled)return;if(b.dataset.action==='reload'){location.reload();return;}if(!state||loadFailed||busy)return;
@@ -179,8 +290,9 @@ modal.addEventListener('submit',async e=>{e.preventDefault();if(busy)return;cons
  const key=form.dataset.id,amount=Number(data.get('amount')),categoryId=String(data.get('category')),date=String(data.get('date')),note=String(data.get('note')||'').trim();if(!Number.isSafeInteger(amount)||amount<1||amount>MAX_AMOUNT||!dateOK(date)||!state.categories.some(c=>c.id===categoryId)||note.length>200){formError('請確認金額、類別與日期。');return;}
  if(await commit(s=>{const r=s.records.find(r=>r.id===key);if(!r)throw Error('找不到這筆支出。');Object.assign(r,{amount,categoryId,date,note});})){month=date.slice(0,7);filter=null;modal.close();render();notify('已儲存修改');}
  }});
-document.addEventListener('visibilitychange',async()=>{if(document.hidden){hiddenAt=Date.now();return;}if(!state||busy||loadFailed||modal.open)return;try{state=await readState();if(hiddenAt&&Date.now()-hiddenAt>60000&&!draft.amount&&!draft.note){resetDraft(true);tab='entry';}render();if(registration&&navigator.onLine)registration.update().catch(()=>{});}catch(e){notify('重新讀取資料失敗。',true);}});
-async function boot(){try{if(PREVIEW){state=defaultState();}else{await openDB();state=await transaction(s=>s);}
- render();if(!PREVIEW&&navigator.storage?.persisted){navigator.storage.persisted().then(v=>{storageStatus=v?'granted':'unknown';}).catch(()=>{});}setupSW();}catch(e){loadFailed=true;failScreen(e.message||'無法開啟本機資料庫。請使用 Safari 或其他現代瀏覽器。');}}
+document.addEventListener('visibilitychange',async()=>{if(document.hidden){hiddenAt=Date.now();return;}if(!state||busy||loadFailed||modal.open)return;try{state=await readState();if(hiddenAt&&Date.now()-hiddenAt>60000&&!draft.amount&&!draft.note){resetDraft(true);tab='entry';}render();if(registration&&navigator.onLine)registration.update().catch(()=>{});if(!PREVIEW){if(!cloudConn)initCloud();else scheduleCloud(100);}}catch(e){notify('重新讀取資料失敗。',true);}});
+async function boot(){try{if(PREVIEW){state=defaultState();}else{await openDB();state=await transaction(s=>s);cloudMeta=(await cloudRead()).meta;}
+ render();if(!PREVIEW&&navigator.storage?.persisted){navigator.storage.persisted().then(v=>{storageStatus=v?'granted':'unknown';}).catch(()=>{});}setupSW();if(!PREVIEW)initCloud();}catch(e){loadFailed=true;failScreen(e.message||'無法開啟本機資料庫。請使用 Safari 或其他現代瀏覽器。');}}
+document.addEventListener('focusout',()=>{if(cloudRefresh&&!modal.open&&!busy)setTimeout(()=>{if(cloudRefresh&&!modal.open&&!busy&&!['entry-note','entry-date','review-month'].includes(document.activeElement?.id)){render();cloudRefresh=false;}},100);});
 boot();
 })();
