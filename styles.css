@@ -18,3 +18,60 @@
 
 /* V2.0 cloud sync status; keep existing visual direction. */
 #cloud-status{font-size:10px;letter-spacing:0;line-height:1.4;max-width:158px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#cloud-status[data-status=ok]{color:#397351}#cloud-status[data-status=error]{color:var(--danger)}.cloud-detail{display:flex;align-items:flex-start;gap:10px;padding:14px 0;border-bottom:1px solid var(--line);font-size:13px}.cloud-detail strong{font-size:13px;line-height:1.6;overflow-wrap:anywhere}.cloud-detail p{color:var(--muted);font-size:11px;margin-top:4px;overflow-wrap:anywhere;line-height:1.5}.cloud-indicator{height:9px;width:9px;border-radius:50%;flex:none;background:#d7a354;margin-top:6px}.cloud-indicator.ok{background:#43805d}.cloud-detail>div{min-width:0}.cloud-panel .item:disabled{opacity:.5}
+
+/* V2.1 - only the entry action and note copy change on the main screen. */
+.save.saved:disabled{background:var(--accent);color:white;opacity:1}
+/* Preserve the native month control; isolate its hit area and never replace its DOM node. */
+.month-select{display:flex;align-items:center;justify-content:center;min-height:44px;overflow:hidden;isolation:isolate;box-sizing:border-box}
+.month-select input[type=month]{display:block;position:absolute;inset:0;width:100%;height:100%;min-width:0;min-height:0;max-width:100%;max-height:100%;margin:0;padding:0;border:0;box-sizing:border-box;-webkit-appearance:none;appearance:none;z-index:1;cursor:pointer}
+.month-select input::-webkit-date-and-time-value{min-width:0;margin:0}
+/* The same row geometry in selected and unselected states. The X occupies a fixed slot. */
+.spend-groups{padding:0;overflow:hidden}
+.spend-row{width:100%;display:grid;grid-template-columns:minmax(0,1fr) auto 16px;align-items:center;gap:10px;height:62px;min-height:62px;padding:0 14px;background:var(--paper);color:var(--ink);text-align:left;border-bottom:1px solid var(--line)}
+.spend-row:last-child{border-bottom:1px solid transparent}
+.spend-row[aria-pressed=true]{background:var(--selected);color:white;border-bottom-color:#ffffff80}
+.spend-row:has(+.spend-row[aria-pressed=true]){border-bottom-color:#ffffff80}
+.spend-row[aria-pressed=true] .dot{background:white}
+.spend-name{display:flex;align-items:center;gap:10px;min-width:0;font-size:14px;font-weight:650}
+.spend-name .dot{width:11px;height:11px}
+.spend-label{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.spend-label small{font-size:10px;font-weight:500}
+.spend-amount{font-weight:650;font-size:14px;white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}
+.spend-close{width:16px;height:16px;display:grid;place-items:center;flex:none}
+.spend-close svg{width:14px;height:14px}
+.filter-clear{background:var(--selected,var(--accent));color:white;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:60%}
+/* Scroll through all recorded months, six visible at a time. */
+.trend-title{min-height:28px}
+.trend-category{display:block;font-size:11px;margin-top:3px}
+.trend-switch{display:flex;align-items:center;justify-content:flex-start;width:44px;height:26px;flex:none;padding:3px;border-radius:999px;background:#dce2d8;transition:background .15s;position:relative}
+.trend-switch span{width:20px;height:20px;display:block;background:white;border-radius:50%;box-shadow:0 1px 3px #263d3020;transition:transform .15s;pointer-events:none}
+.trend-switch[aria-checked=true]{background:var(--accent)}
+.trend-switch[aria-checked=true] span{transform:translateX(18px)}
+.trend-panel{padding:15px 12px 12px;min-width:0;overflow:hidden}
+.trend-scroll{width:100%;display:flex;align-items:end;gap:8px;overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch;scrollbar-width:none;padding:3px 0 6px;min-width:0;touch-action:pan-x pan-y}
+.trend-scroll::-webkit-scrollbar{display:none}
+.trend-scroll .trend-col{flex:0 0 calc((100% - 40px)/6);width:calc((100% - 40px)/6);min-width:0;display:block;touch-action:pan-x pan-y}
+.trend-scroll .trend-track{height:96px;margin-bottom:6px}
+.trend-scroll .trend-bar{display:flex;flex-direction:column-reverse;overflow:hidden;border-radius:5px 5px 3px 3px;min-height:0;position:relative}
+.trend-scroll .trend-bar.stacked{background:transparent}
+.trend-segment{display:block;min-height:0;width:100%;flex-shrink:1;position:relative}
+.trend-month,.trend-year{display:block;white-space:nowrap;line-height:1.35}
+.trend-year{font-size:9px;font-weight:400;opacity:.72}
+.trend-legend{display:flex;gap:12px;overflow-x:auto;scrollbar-width:none;white-space:nowrap;margin:8px 0 0;padding:3px 0 0;color:var(--muted);font-size:10px;touch-action:pan-x pan-y}
+.trend-legend::-webkit-scrollbar{display:none}
+.trend-legend>span{display:flex;align-items:center;gap:5px;flex:none}
+/* Equal-length drag handle, separate from the edit button; scroll normally outside it. */
+.category-row{padding:0;gap:0;min-height:64px;position:relative}
+.category-row .cat-name-btn{align-self:stretch;min-height:63px;padding:11px 0;gap:10px}
+.drag-handle{width:44px;height:44px;flex:none;display:grid;place-items:center;border-radius:10px;color:#8e9b8b;touch-action:none;cursor:grab;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.drag-handle svg{width:22px;height:22px;pointer-events:none}
+.is-dragging{user-select:none;-webkit-user-select:none}
+.category-row.dragging{background:#f0f4ed;border-radius:10px;box-shadow:0 3px 12px #2945351c;z-index:1}
+.category-row.dragging .drag-handle{cursor:grabbing;color:var(--accent)}
+/* Custom swatch is a native color input, visually the same size as the other circles. */
+.swatch.custom-swatch{position:relative;display:grid;place-items:center;flex:none;width:34px;height:34px;padding:0;border:1px solid #c5cec1;outline:0;background:#fff;box-shadow:none;overflow:hidden;color:var(--muted);cursor:pointer}
+.custom-swatch svg{width:19px;height:19px;pointer-events:none}
+.swatch.custom-swatch.custom-selected{background:var(--custom);outline:1px solid var(--accent);outline-offset:2px;color:white;text-shadow:0 1px 2px #0008}
+.custom-swatch.custom-selected svg{filter:drop-shadow(0 0 1px #0008)}
+.field .custom-swatch input[type=color]{position:absolute;inset:0;width:100%;height:100%;min-height:0;max-width:100%;max-height:100%;margin:0;padding:0;border:0;opacity:0;cursor:pointer;z-index:1;-webkit-appearance:none;appearance:none}
+.custom-swatch:focus-within{outline:2px solid #6d9879;outline-offset:2px}
