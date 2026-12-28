@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-const VERSION = '2.3.0';
+const VERSION = '2.3.1';
 const DB_NAME = 'mini-expenses-jpy'; // Never rename on ordinary updates.
 const DB_VERSION = 1;
 const SCHEMA = 1;
@@ -15,7 +15,7 @@ const icons = {
  review:'<path d="M4 19h16M7 15v-4m5 4V5m5 10V8"/>', categories:'<rect x="4" y="4" width="6" height="6" rx="1.6"/><rect x="14" y="4" width="6" height="6" rx="1.6"/><rect x="4" y="14" width="6" height="6" rx="1.6"/><rect x="14" y="14" width="6" height="6" rx="1.6"/>',
  gear:'<path d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z"/><path d="m9.5 3-.6 2.5-2 .9-2.3-1.2-2 3.5 2 1.8v2.9l-2 1.8 2 3.5 2.3-1.2 2 .9.6 2.6h4l.6-2.6 2-.9 2.3 1.2 2-3.5-2-1.8v-2.9l2-1.8-2-3.5-2.3 1.2-2-.9-.6-2.5Z"/>',
  calendar:'<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18"/>', note:'<path d="M4 5h16M4 11h16M4 17h10"/>',
- backspace:'<path d="M9 5h11a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H9l-6-7 6-7Z"/><path d="m12 9 6 6m0-6-6 6"/>', check:'<path d="m5 12 4 4L19 6"/>',
+ backspace:'<path d="M8.5 5H19.5Q21 5 21 6.5V17.5Q21 19 19.5 19H8.5L3 12Z"/><path d="M11 9.25L16.5 14.75M16.5 9.25L11 14.75"/>', check:'<path d="m5 12 4 4L19 6"/>',
  left:'<path d="m15 6-6 6 6 6"/>', right:'<path d="m9 6 6 6-6 6"/>', up:'<path d="m6 15 6-6 6 6"/>', down:'<path d="m6 9 6 6 6-6"/>', close:'<path d="m6 6 12 12M18 6 6 18"/>',
  download:'<path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>', upload:'<path d="M12 16V4m-5 5 5-5 5 5M4 16v4h16v-4"/>',
  file:'<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z"/><path d="M14 3v6h6M8 13h8m-8 4h8"/>', shield:'<path d="m12 3 8 3v6c0 5-4 8-8 10-4-2-8-5-8-10V6Z"/><path d="m8 12 3 3 5-6"/>',

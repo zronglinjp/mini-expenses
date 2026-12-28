@@ -1,6 +1,10 @@
-# Money 記帳 — v2.3.0（首頁日期與類別管理更新）
+# Money 記帳 — v2.3.1（退格圖示微調）
 
 基於正式 v2.2.0 原始檔更新，保持 Firebase、Google 登入、同步邏輯、資料庫、備份格式、A 款 #FF9500 Icon、網站網址及主畫面整體配置不變。
+
+## V2.3.1 更新內容
+
+- 首頁退格鍵：微調外框圓角及叉叉的視覺重心，維持 24px viewBox、原有按鈕大小和功能。只更新圖示與版本號，不變更任何資料或同步邏輯。
 
 ## V2.3.0 更新內容
 
@@ -28,7 +32,7 @@
 
 1. 從現有 iPhone 主畫面 Money 開啟「設定 → 匯出完整備份」，將 JSON 儲存到 iCloud Drive，確認檔案存在。不要將個人 JSON、CSV 上傳到公開 GitHub。
 2. 解壓縮本 ZIP，將所有可見的 11 個檔案上傳到原 repository 根目錄：https://github.com/zronglinjp/mini-expenses/upload/main 。覆蓋同名檔案，Commit changes。另附空白 `.nojekyll`（如已存在或 Finder 不顯示，可不重傳）。不需要重新設定 GitHub Pages。
-3. 從 GitHub Actions 確認 Pages 部署成功，再使用原本的 iPhone Money App，設定 → 檢查更新 → 更新 App（或新版提示）。確認版本為 v2.3.0。不要為改版先刪除舊圖示。
+3. 從 GitHub Actions 確認 Pages 部署成功，再使用原本的 iPhone Money App，設定 → 檢查更新 → 更新 App（或新版提示）。確認版本為 v2.3.1。不要為改版先刪除舊圖示。
 4. 若已登入，不必重新登入；檢查同步狀態即可。若尚未登入，設定 → 使用 Google 帳號登入，選擇你已在 Firestore 規則指定的個人 Google 帳號。第一次登入後會合併本機與雲端資料，不會用空白雲端帳本取代手機資料。
 5. 確認「雲端已同步」、上次成功同步時間、筆數及月覽。第一次必須連網完成登入及同步。
 6. 使用 Mac 的 https://zronglinjp.github.io/mini-expenses/ ，登入同一帳號，確認出現相同資料。先驗證另一裝置、備份及同步成功再考慮刪除舊主畫面 App。
