@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-const VERSION = '2.1.0';
+const VERSION = '2.2.0';
 const DB_NAME = 'mini-expenses-jpy'; // Never rename on ordinary updates.
 const DB_VERSION = 1;
 const SCHEMA = 1;
@@ -24,8 +24,15 @@ const icons = {
 const icon = (name, cls='') => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]||''}</svg>`;
 const esc = s => String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const colorOK = c => typeof c==='string' && /^#[0-9a-f]{6}$/i.test(c);
-// Selected category rows retain the hue, darkening only when required for white text.
-function selectedColor(c){const rgb=c.slice(1).match(/../g).map(x=>parseInt(x,16));const linear=x=>{x/=255;return x<=.04045?x/12.92:((x+.055)/1.055)**2.4;};const luminance=a=>.2126*linear(a[0])+.7152*linear(a[1])+.0722*linear(a[2]);let result=rgb;for(let f=1;f>.1&&(1.05/(luminance(result)+.05))<4.5;f-=.025)result=rgb.map(v=>Math.round(v*f));return '#'+result.map(v=>v.toString(16).padStart(2,'0')).join('');}
+// Preserve hue and saturation; lower HSL lightness by exactly seven percentage points.
+function selectedColor(c){
+ if(!colorOK(c))c='#A6ADA3';
+ const [r,g,b]=c.slice(1).match(/../g).map(x=>parseInt(x,16)/255);
+ const hi=Math.max(r,g,b),lo=Math.min(r,g,b),d=hi-lo,l=(hi+lo)/2;
+ let h=0,s=0;
+ if(d){s=d/(1-Math.abs(2*l-1));h=hi===r?((g-b)/d+6)%6:hi===g?(b-r)/d+2:(r-g)/d+4;h*=60;}
+ return `hsl(${h.toFixed(4)},${(s*100).toFixed(4)}%,${Math.max(0,l*100-7).toFixed(4)}%)`;
+}
 const dot = c => `<span class="dot" style="--dot:${colorOK(c)?c:'#A6ADA3'}"></span>`;
 const clone = value => JSON.parse(JSON.stringify(value));
 const id = () => globalThis.crypto?.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
@@ -62,13 +69,45 @@ function validate(raw) {
 let db, state, tab='entry', month=thisMonth(), filter=null, busy=false, toastTimer, waitingWorker=null, applyingUpdate=false, registration=null, storageStatus='unknown', loadFailed=false;
 let draft={amount:'',categoryId:UNC,date:localDate(),note:''};
 let hiddenAt=0, datePinned=false, settingsReturnTab='entry';
-let trendStacked=false,trendView=null,trendJump=null,drag=null,saveFeedbackUntil=0,saveFeedbackTimer=null;
+let trendStacked=false,trendView=null,trendJump=null,trendAlignCurrent=false,drag=null,saveFeedbackUntil=0,saveFeedbackTimer=null;
 try{trendStacked=localStorage.getItem('money-trend-mode')==='structure';}catch(e){}
 const monthIndex=m=>Number(m.slice(0,4))*12+Number(m.slice(5))-1;
 const indexMonth=i=>`${String(Math.floor(i/12)).padStart(4,'0')}-${String(i%12+1).padStart(2,'0')}`;
 function selectMonth(value){if(!dateOK(value+'-01'))return;month=value;trendJump=month;}
-function rememberTrend(){const el=$('#trend-scroll');if(!el)return;const first=el.querySelector('[data-month]');if(!first)return;const width=first.getBoundingClientRect().width+8;if(width<=8)return;trendView={atEnd:el.scrollWidth-el.clientWidth-el.scrollLeft<3,start:monthIndex(first.dataset.month)+el.scrollLeft/width};}
-function positionTrend(){const el=$('#trend-scroll');if(!el)return;const first=el.querySelector('[data-month]');if(!first)return;const width=first.getBoundingClientRect().width+8;const max=Math.max(0,el.scrollWidth-el.clientWidth);if(width<=8)return;let left=max;if(trendView&&!trendView.atEnd)left=(trendView.start-monthIndex(first.dataset.month))*width;left=Math.max(0,Math.min(max,left));if(trendJump){const index=monthIndex(trendJump)-monthIndex(first.dataset.month);const x=index*width;if(index>=0&&x<el.scrollWidth){if(x<left||x+width-8>left+el.clientWidth)left=Math.min(max,Math.max(0,x-2*width));}else if(index>=0)left=max;trendJump=null;}el.scrollLeft=left;rememberTrend();}
+// The timeline can contain gaps in future months, so anchor by actual column, not calendar arithmetic.
+function trendGeometry(){
+ const el=$('#trend-scroll');if(!el)return null;
+ const cols=Array.from(el.querySelectorAll('[data-month]'));if(!cols.length)return null;
+ const width=cols[0].getBoundingClientRect().width;
+ const step=width+(parseFloat(getComputedStyle(el).columnGap)||0);
+ if(!width||!step)return null;
+ return {el,cols,width,step,max:Math.max(0,el.scrollWidth-el.clientWidth)};
+}
+function rememberTrend(){
+ const g=trendGeometry();if(!g)return;
+ const left=Math.max(0,Math.min(g.max,g.el.scrollLeft));
+ const i=Math.min(g.cols.length-1,Math.floor(left/g.step));
+ trendView={key:g.cols[i].dataset.month,fraction:left/g.step-i};
+}
+function positionTrend(){
+ const g=trendGeometry();if(!g)return;
+ const {el,cols,width,step,max}=g;
+ const find=key=>cols.findIndex(col=>col.dataset.month===key);
+ const nearest=key=>{const i=find(key);if(i>=0)return i;const next=cols.findIndex(col=>col.dataset.month>key);return next<0?cols.length-1:Math.max(0,next-1);};
+ let left=max;
+ if(trendView)left=(nearest(trendView.key)+trendView.fraction)*step;
+ left=Math.max(0,Math.min(max,left));
+ if(trendAlignCurrent){
+  // Keep the current month at the right edge of the initial six-month window.
+  left=(nearest(thisMonth())*step+width)-el.clientWidth;
+  trendAlignCurrent=false;trendJump=null;
+ }else if(trendJump){
+  const x=nearest(trendJump)*step;
+  if(x<left-.5||x+width>left+el.clientWidth+.5)left=x-2*step;
+  trendJump=null;
+ }
+ el.scrollLeft=Math.max(0,Math.min(max,left));rememberTrend();
+}
 function feedbackActive(){return Date.now()<saveFeedbackUntil&&!draft.amount;}
 function showSaveFeedback(){saveFeedbackUntil=Date.now()+1300;clearTimeout(saveFeedbackTimer);saveFeedbackTimer=setTimeout(()=>{saveFeedbackUntil=0;syncEntry();},1330);}
 
@@ -244,10 +283,11 @@ function trendHTML(){
  const current=thisMonth();const right=monthIndex(current);let left=Math.max(monthIndex('1900-01'),right-5);
  if(month<=current)left=Math.min(left,monthIndex(month));
  const byMonth=new Map(),used=new Set();
- for(const r of state.records){const key=r.date.slice(0,7);if(key>current)continue;left=Math.min(left,monthIndex(key));let b=byMonth.get(key);if(!b){b={total:0,cats:new Map()};byMonth.set(key,b);}b.total+=r.amount;b.cats.set(r.categoryId,(b.cats.get(r.categoryId)||0)+r.amount);used.add(r.categoryId);}
- const months=Array.from({length:right-left+1},(_,i)=>indexMonth(left+i));
+ for(const r of state.records){const key=r.date.slice(0,7);if(key<=current)left=Math.min(left,monthIndex(key));let b=byMonth.get(key);if(!b){b={total:0,cats:new Map()};byMonth.set(key,b);}b.total+=r.amount;b.cats.set(r.categoryId,(b.cats.get(r.categoryId)||0)+r.amount);used.add(r.categoryId);}
+ // Historical months are continuous; only future months with actual records are shown.
+ const months=Array.from({length:right-left+1},(_,i)=>indexMonth(left+i)).concat([...byMonth.keys()].filter(key=>key>current).sort());
  const totals=months.map(key=>{const b=byMonth.get(key);return filter?b?.cats.get(filter)||0:b?.total||0;});
- const max=Math.max(1,...totals);const stacked=trendStacked&&!filter;const color=filter?categoryOf(filter).color:null;
+ const max=totals.reduce((m,v)=>Math.max(m,v),1);const stacked=trendStacked&&!filter;const color=filter?categoryOf(filter).color:null;
  return `<h2 class="block-title trend-title"><span>每月支出趨勢${filter?`<small class="trend-category" style="color:${selectedColor(color)}">${esc(categoryOf(filter).name)}</small>`:''}</span>${filter?'':`<button type="button" class="trend-switch" data-action="toggle-trend" role="switch" aria-checked="${trendStacked}" aria-label="顯示各類別支出結構" title="切換總額與結構模式"><span></span></button>`}</h2>
  <div class="panel trend-panel"><div class="trend-scroll" id="trend-scroll" aria-label="每月支出趨勢，左右滑動瀏覽月份" tabindex="0">${months.map((key,i)=>{const b=byMonth.get(key);const amount=totals[i];const segments=stacked&&amount?state.categories.map(c=>({c,v:b?.cats.get(c.id)||0})).filter(x=>x.v>0):[];return `<button type="button" class="trend-col ${key===month?'active':''}" data-month="${key}" aria-label="${key} ${money(amount)}" ${key===month?'aria-current="true"':''}><div class="trend-val">${compact(amount)}</div><div class="trend-track"><div class="trend-bar ${stacked?'stacked':''}" style="height:${amount?Math.max(1,amount/max*100):0}%;${amount?'':'min-height:0;'}${color?'background:'+color+';':''}">${segments.map(({c,v},j)=>`<span class="trend-segment" style="flex:${v} 1 0;background:${c.color};${j?'box-shadow:inset 0 -1px 0 #fff;':''}"></span>`).join('')}</div></div><span class="trend-month">${Number(key.slice(5))}月</span><span class="trend-year">${key.slice(0,4)}</span></button>`;}).join('')}</div>${stacked&&used.size?`<div class="trend-legend" aria-label="類別圖例">${state.categories.filter(c=>used.has(c.id)).map(c=>`<span>${dot(c.color)}${esc(c.name)}</span>`).join('')}</div>`:''}</div>`;
 }
@@ -280,7 +320,7 @@ function syncSwatches(input){const selected=PALETTE.some(c=>c.toLowerCase()===in
 function openRecord(key){const r=state.records.find(r=>r.id===key);if(!r)return;sheet('編輯支出',`<form id="record-form" data-id="${esc(r.id)}"><label class="field">金額（JPY）<input name="amount" type="number" inputmode="numeric" min="1" max="${MAX_AMOUNT}" step="1" value="${r.amount}" required></label><label class="field">類別<select name="category">${state.categories.filter(c=>!c.archived||c.id===r.categoryId).map(c=>`<option value="${esc(c.id)}" ${c.id===r.categoryId?'selected':''}>${esc(c.name)}${c.archived?'（已封存）':''}</option>`).join('')}</select></label><label class="field">日期<input name="date" type="date" min="1900-01-01" max="9999-12-31" value="${esc(r.date)}" required></label><label class="field">備註<input name="note" type="text" maxlength="200" value="${esc(r.note)}"></label><p class="form-error" hidden></p><button class="primary" type="submit">儲存修改</button></form><button class="secondary danger" data-action="delete-record" data-id="${esc(r.id)}">刪除這筆支出</button>`);}
 function chooseDate(value){draft.date=value;datePinned=value!==localDate();}
 function resetDraft(keepDate=false){if(!keepDate)datePinned=false;draft={amount:'',categoryId:UNC,date:datePinned?draft.date:localDate(),note:''};}
-function go(page){if(drag||!['entry','review','categories','settings'].includes(page))return;if(page==='settings'&&tab!=='settings')settingsReturnTab=tab;if(page==='review'&&!trendView)trendJump=month;tab=page;render();screen.scrollTop=0;}
+function go(page){if(drag||!['entry','review','categories','settings'].includes(page))return;if(page==='settings'&&tab!=='settings')settingsReturnTab=tab;if(page==='review'&&tab!=='review'&&(tab!=='settings'||settingsReturnTab!=='review')){month=thisMonth();trendView=null;trendJump=null;trendAlignCurrent=true;}else if(page==='review'&&!trendView)trendJump=month;tab=page;render();screen.scrollTop=0;}
 function digit(k){if(busy)return;saveFeedbackUntil=0;if(k==='back')draft.amount=draft.amount.slice(0,-1);else draft.amount=(draft.amount+k).replace(/^0+(?=\d)/,'').slice(0,8);syncEntry();}
 async function save(){const amount=Number(draft.amount);if(!Number.isSafeInteger(amount)||amount<1||amount>MAX_AMOUNT||!dateOK(draft.date)||busy)return;const entry={id:id(),amount,categoryId:draft.categoryId,date:draft.date,note:draft.note.trim().slice(0,200),createdAt:Date.now()};
  if(await commit(s=>{if(!s.categories.some(c=>c.id===entry.categoryId))entry.categoryId=UNC;s.records.push(entry);})){selectMonth(entry.date.slice(0,7));filter=null;resetDraft(true);showSaveFeedback();render();}}
