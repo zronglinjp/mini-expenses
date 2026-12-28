@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-const VERSION = '2.5.0';
+const VERSION = '2.5.1';
 const DB_NAME = 'mini-expenses-jpy'; // Never rename on ordinary updates.
 const DB_VERSION = 1;
 const SCHEMA = 1;
@@ -10,7 +10,8 @@ const MAX_AMOUNT = 99999999;
 const MAX_EXPRESSION_LENGTH = 240;
 const amountTotal = expression => expression.split('+').reduce((sum, term)=>sum+Number(term||0),0);
 const amountReady = expression => /^\d+(?:\+\d+)*\+?$/.test(expression) && Number.isSafeInteger(amountTotal(expression)) && amountTotal(expression)>0 && amountTotal(expression)<=MAX_AMOUNT;
-const amountCurrent = expression => Number(expression.split('+').slice(-1)[0]||0);
+// While waiting for the next operand, keep the preceding operand visible.
+const amountCurrent = expression => Number(expression.replace(/\+$/, '').split('+').slice(-1)[0]||0);
 const amountExpression = expression => expression.split('+').map(term=>term===''?'':Number(term).toLocaleString('ja-JP')).join(' + ').trimEnd();
 const PALETTE = ['#EFA15F','#76A9E0','#AA96D9','#7EBF96','#E78E9A','#65B9BF','#E8C45E','#E79BC4','#E88978','#A0A9B8'];
 const PREVIEW = document.documentElement.dataset.preview === 'true';

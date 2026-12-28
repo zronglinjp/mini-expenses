@@ -87,3 +87,7 @@
 .amount-display{min-height:clamp(46px,13.8vw,68px)}
 @media(max-height:740px){.amount-display{min-height:47px}}
 .key[data-key="+"]{font-size:26px;letter-spacing:0}
+
+/* V2.5.1: one settings-button size on all tabs. Preserve date isolation. */
+.top .icon-btn[data-action="settings"]{width:44px;height:44px;min-width:44px;min-height:44px;padding:0;flex:none;border-radius:13px;display:grid;place-items:center}
+.top .icon-btn[data-action="settings"] svg{width:20px;height:20px}
