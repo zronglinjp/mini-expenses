@@ -125,11 +125,10 @@
 .amount-label .amount-formula{min-width:0;max-width:100%;}
 .amount-display.is-twd{gap:5px;align-items:baseline;min-width:0;overflow:hidden;}
 .amount-display.is-twd .yen{font-size:clamp(16px,5.3vw,24px);flex:none;}
-.amount-display.is-twd output{font-size:clamp(29px,10vw,49px);letter-spacing:-1.8px;flex:0 0 auto;}
-.amount-display.is-twd.fx-long output{font-size:clamp(20px,6.8vw,36px);letter-spacing:-.6px;}
-.fx-converted{font-size:11px;color:var(--muted);font-weight:550;white-space:nowrap;flex:0 0 auto;letter-spacing:0;}
+.amount-display.is-twd output{flex:0 0 auto;}
+.fx-converted{font-size:11px;color:var(--muted);font-weight:550;white-space:nowrap;flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;letter-spacing:0;}
 .amount-display.fx-long .fx-converted{font-size:10px;}
-@media(max-width:360px){.amount-display.is-twd{gap:3px}.fx-converted{font-size:10px}.amount-display.is-twd.fx-long .yen{font-size:14px}.amount-display.is-twd.fx-long output{font-size:19px}.amount-display.fx-long .fx-converted{font-size:9px}}
+@media(max-width:360px){.amount-display.is-twd{gap:3px}.fx-converted{font-size:10px}.amount-display.is-twd.fx-long .yen{font-size:14px}.amount-display.fx-long .fx-converted{font-size:9px}}
 .fx-record-meta{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%;}
 .item-main:has(.fx-record-meta)>span:last-child{min-width:0;}
 .fx-edit-caption,.fx-edit-input{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;}
@@ -142,3 +141,11 @@
 
 .fx-record-inline{font-size:10px;color:var(--muted);white-space:nowrap;font-weight:500;}
 .item-main:has(.fx-record-inline)>span:last-child{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+
+/* V2.7.1: same JPY/TWD numeral sizing; inline rate equation (B). */
+.field.fx-rate-equation{display:flex;flex-direction:row;align-items:center;gap:8px;}
+.fx-rate-equation>span{flex:none;white-space:nowrap;}
+.fx-rate-equation input{flex:1 1 0;width:0;min-width:0;appearance:textfield;-moz-appearance:textfield;}
+.fx-rate-equation input::-webkit-inner-spin-button,.fx-rate-equation input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0;}
+/* Equal title/subtitle line boxes across main tabs, including cloud status. */
+.screen:is(.entry,.review,.categories) .top .eyebrow{line-height:14px;}
