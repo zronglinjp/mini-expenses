@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-const VERSION = '2.5.1';
+const VERSION = '2.5.2';
 const DB_NAME = 'mini-expenses-jpy'; // Never rename on ordinary updates.
 const DB_VERSION = 1;
 const SCHEMA = 1;
@@ -281,7 +281,7 @@ function entryHTML(){
  const dayRecords=state.records.filter(r=>r.date===draft.date);
  return `<header class="top"><div><h1 class="brand">Money</h1><p class="eyebrow" id="cloud-status" data-status="${cloudError?'error':cloudVerified&&!cloudPending()&&navigator.onLine?'ok':'pending'}">${esc(cloudStatus())}</p></div><div class="top-actions"><div class="date-controls"><label class="date-chip">${icon('calendar')}<span id="date-label">${esc(dateLabel(draft.date))}</span><input id="entry-date" aria-label="記帳日期" type="date" min="1900-01-01" max="9999-12-31" value="${esc(draft.date)}"></label></div>${iconButton('gear','settings','設定')}</div></header>
  <div class="amount"><div class="amount-label" id="amount-label"><span class="amount-formula" id="amount-formula">支出金額 · JPY</span><span class="amount-result" id="amount-result" hidden></span></div><div id="amount-box" class="amount-display"><span class="yen">¥</span><output id="amount" aria-live="polite">0</output></div></div>
- <div class="section-label"><span>消費類別</span><span class="small">選填 · 可事後修改</span></div><div class="cat-grid" aria-label="消費類別">${active.map(c=>`<button class="cat-chip" data-cat="${esc(c.id)}" aria-pressed="${c.id===draft.categoryId}" title="${esc(c.name)}">${dot(c.color)}<span>${esc(c.name)}</span></button>`).join('')}<button class="cat-chip add" data-action="add-category">＋ 新增</button></div>
+ <div class="section-label"><span>消費類別</span><span class="small">選填 · 可事後修改</span></div><div class="cat-grid" aria-label="消費類別">${active.map(c=>`<button class="cat-chip" data-cat="${esc(c.id)}" aria-pressed="${c.id===draft.categoryId}" style="--selected:${selectedColor(c.color)}" title="${esc(c.name)}">${dot(c.color)}<span>${esc(c.name)}</span></button>`).join('')}<button class="cat-chip add" data-action="add-category">＋ 新增</button></div>
  <label class="note-wrap">${icon('note')}<input id="entry-note" type="text" maxlength="200" autocomplete="off" aria-label="備註" placeholder="新增備註" value="${esc(draft.note)}"></label>
  <div class="key-area"><div class="keypad" aria-label="數字鍵盤">${['1','2','3','4','5','6','7','8','9','+','0','back'].map(k=>`<button class="key ${k==='+'||k==='back'?'mod':''}" data-key="${k}" ${k==='back'?'aria-label="刪除末位"':k==='+'?'aria-label="加法"':''}>${k==='back'?icon('backspace'):k}</button>`).join('')}</div><button id="save" class="primary save" data-action="save">記帳</button><p id="day-summary" class="today-line" data-date="${draft.date}">${esc(draft.date===localDate()?'今日':dateLabel(draft.date))}已記帳 ${dayRecords.length} 筆　·　${money(sum(dayRecords))}</p></div>`;
 }
