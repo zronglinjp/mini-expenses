@@ -1,9 +1,10 @@
 'use strict';
 (() => {
-const VERSION = '2.6.0';
+const VERSION = '2.7.0';
 const DB_NAME = 'mini-expenses-jpy'; // Never rename on ordinary updates.
 const DB_VERSION = 1;
-const SCHEMA = 1;
+// Schema 2 preserves FX fields. Schema 1 is accepted and upgraded without losing JPY records.
+const SCHEMA = 2;
 const UNC = 'uncategorized';
 const MAX_AMOUNT = 99999999;
 // Draft arithmetic is addition of nonnegative whole-yen amounts only; no eval.
@@ -49,6 +50,66 @@ const shiftMonth = (m,n) => { const [y,mo]=m.split('-').map(Number);return local
 const dateOK = s => { if(typeof s!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(s))return false; const [y,m,d]=s.split('-').map(Number);return y>=1900&&y<=9999&&localDate(new Date(y,m-1,d))===s; };
 const dateLabel = s => s===localDate()?'今天':`${s.slice(0,4)===localDate().slice(0,4)?'':s.slice(0,4)+'/'}${Number(s.slice(5,7))}/${Number(s.slice(8,10))}`;
 const money = n => '¥'+Number(n).toLocaleString('ja-JP');
+const twd = n => 'NT$'+Number(n).toLocaleString('ja-JP');
+const validRate = n=>typeof n==='number'&&Number.isFinite(n)&&n>0&&n<=1000;
+const rateText = n=>String(Number(n.toPrecision(9)));
+const converted = (n,q)=>q&&validRate(q.rate)?Math.round(n*q.rate):null;
+const recordQuote = r=>({rate:r.fxRate,date:r.fxDate,status:r.fxStatus});
+const fxFields = (amount,q)=>({originalCurrency:'TWD',originalAmount:amount,fxRate:q.rate,fxDate:q.date,fxStatus:q.status});
+const currencyText = r=>r.originalCurrency==='TWD'?twd(r.originalAmount):money(r.amount);
+const quoteLabel = q=>q.status==='manual'?'手動匯率':q.status==='estimated'?'暫估匯率':'參考匯率';
+let entryCurrency='JPY',fxQuote=null,fxKey='',fxLoading=false,fxToken=0,fxAttempt=0;
+const FX_CACHE_KEY='money-fx-twd-jpy-v1';
+let fxCache={};
+try{if(localStorage.getItem('money-input-currency')==='TWD')entryCurrency='TWD';fxCache=JSON.parse(localStorage.getItem(FX_CACHE_KEY)||'{}')||{};if(typeof fxCache!=='object'||Array.isArray(fxCache))fxCache={};}catch(e){}
+function cachedQuote(date,allowEarlier=false){
+ const cap=date<localDate()?date:localDate();
+ const candidates=Object.entries(fxCache).filter(([key,q])=>dateOK(key)&&q&&validRate(q.rate)&&dateOK(q.date)&&q.date<=cap&&key<=cap&&Number.isFinite(q.fetchedAt)&&(allowEarlier||key===cap)).sort((a,b)=>b[1].date.localeCompare(a[1].date)||b[1].fetchedAt-a[1].fetchedAt);
+ if(!candidates.length)return null;
+ const [key,q]=candidates[0];return {...q,status:key===cap&&date<=localDate()?'reference':'estimated'};
+}
+function putQuote(key,q){
+ fxCache[key]=q;fxCache=Object.fromEntries(Object.entries(fxCache).filter(([k,v])=>dateOK(k)&&v&&Number.isFinite(v.fetchedAt)).sort((a,b)=>b[1].fetchedAt-a[1].fetchedAt).slice(0,90));
+ try{localStorage.setItem(FX_CACHE_KEY,JSON.stringify(fxCache));}catch(e){}
+}
+async function fetchQuote(date){
+ const today=localDate(),target=date>today?today:date;
+ const cached=cachedQuote(date);
+ if(!navigator.onLine){const q=cachedQuote(date,true);if(q)return {...q,status:'estimated'};throw Error('離線且沒有可用匯率');}
+ if(cached&&Date.now()-cached.fetchedAt<(target===today?6*3600000:24*3600000))return cached;
+ const end=new Date(target+'T12:00:00Z');end.setUTCDate(end.getUTCDate()-14);
+ const from=end.toISOString().slice(0,10);
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),6500);
+ try{
+  const url='https://api.frankfurter.dev/v2/rates?base=TWD&quotes=JPY&from='+encodeURIComponent(from)+'&to='+encodeURIComponent(target);
+  const response=await fetch(url,{signal:controller.signal,cache:'no-store',credentials:'omit'});if(!response.ok)throw Error('匯率服務暫時無法使用');
+  const rows=await response.json();if(!Array.isArray(rows))throw Error('匯率回應格式有誤');
+  const row=rows.filter(r=>r&&r.base==='TWD'&&r.quote==='JPY'&&validRate(r.rate)&&dateOK(r.date)&&r.date<=target).sort((a,b)=>b.date.localeCompare(a.date))[0];
+  if(!row)throw Error('找不到所選日期的匯率');
+  const q={rate:row.rate,date:row.date,status:'reference',fetchedAt:Date.now()};putQuote(target,q);return {...q,status:date>today?'estimated':'reference'};
+ }catch(e){const q=cachedQuote(date,true);if(q)return {...q,status:'estimated'};throw e;}finally{clearTimeout(timer);}
+}
+function ensureEntryQuote(force=false){
+ if(entryCurrency!=='TWD')return;
+ const date=draft.date;if(fxKey===date&&fxQuote?.status==='manual')return;
+ if(!force&&fxKey===date&&(fxLoading||Date.now()-fxAttempt<30000))return;
+ const token=++fxToken;fxKey=date;fxAttempt=Date.now();fxLoading=true;
+ const cached=cachedQuote(date,true);fxQuote=cached?{...cached,status:'estimated'}:null;syncEntry();
+ fetchQuote(date).then(q=>{if(token===fxToken){fxQuote=q;}}).catch(()=>{if(token===fxToken&&!fxQuote)fxQuote=null;}).finally(()=>{if(token===fxToken){fxLoading=false;syncEntry();}});
+}
+function toggleCurrency(){entryCurrency=entryCurrency==='JPY'?'TWD':'JPY';try{localStorage.setItem('money-input-currency',entryCurrency);}catch(e){}if(entryCurrency==='TWD')ensureEntryQuote();syncEntry();}
+// Secondary dialog: edit the quote without moving any existing field or losing form input.
+const rateDialog=document.createElement('dialog');rateDialog.className='modal fx-dialog';rateDialog.setAttribute('aria-labelledby','fx-dialog-title');document.body.append(rateDialog);
+function openRateEditor(q,date,amount,apply){
+ const showAmount=()=>Math.max(0,Number(typeof amount==='function'?amount():amount)||0);
+ rateDialog.innerHTML=`<div class="sheet"><div class="sheet-top"><h2 id="fx-dialog-title">調整匯率</h2><button type="button" class="sheet-close" aria-label="取消">${icon('close')}</button></div><form><label class="field">1 TWD = ? JPY<input name="rate" type="number" inputmode="decimal" min="0.000001" max="1000" step="any" value="${q?esc(rateText(q.rate)):''}" required></label><p class="hint">${q?esc(quoteLabel(q)+' · '+q.date):'目前沒有可用匯率，請輸入實際或參考匯率。'}</p><div class="fx-dialog-total"><span>換算後金額</span><strong></strong></div><p class="form-error" hidden></p><button class="primary" type="submit">套用匯率</button></form></div>`;
+ const input=$('input',rateDialog),output=$('strong',rateDialog),error=$('.form-error',rateDialog);
+ const update=()=>{const value=Number(input.value);output.textContent=validRate(value)?money(Math.round(showAmount()*value)):'—';};input.addEventListener('input',update);update();
+ $('.sheet-close',rateDialog).onclick=()=>rateDialog.close();
+ $('form',rateDialog).onsubmit=e=>{e.preventDefault();const value=Number(input.value),n=Math.round(showAmount()*value);if(!validRate(value)||n<1||n>MAX_AMOUNT){error.hidden=false;error.textContent='請輸入有效匯率，換算後金額須在日圓記帳上限內。';return;}rateDialog.close();apply({rate:value,date,status:'manual'});};
+ rateDialog.showModal();
+}
+
 const compact = n => n===0?'0':n>=1000000?(n/1000000).toFixed(n%1000000===0?0:1)+'m':n>=1000?(n/1000).toFixed(n%1000===0?0:1)+'k':String(n);
 const sum = list => list.reduce((s,r)=>s+r.amount,0);
 const defaultState = () => ({schema:SCHEMA,currency:'JPY',categories:[
@@ -58,7 +119,7 @@ const defaultState = () => ({schema:SCHEMA,currency:'JPY',categories:[
  {id:'fun',name:'娛樂',color:PALETTE[4],archived:false},{id:'other',name:'其他',color:PALETTE[5],archived:false}
 ],records:[],meta:{lastExport:null}});
 function validate(raw) {
- if(!raw||raw.schema!==SCHEMA||raw.currency!=='JPY'||!Array.isArray(raw.categories)||!Array.isArray(raw.records))throw Error('不支援的資料格式或版本。');
+ if(!raw||![1,SCHEMA].includes(raw.schema)||raw.currency!=='JPY'||!Array.isArray(raw.categories)||!Array.isArray(raw.records))throw Error('不支援的資料格式或版本。');
  if(raw.categories.length<1||raw.categories.length>500||raw.records.length>200000)throw Error('資料數量超出支援範圍。');
  const keys=new Set(), names=new Set();
  const categories=raw.categories.map(c=>{
@@ -69,7 +130,12 @@ function validate(raw) {
  const recordIDs=new Set();
  const records=raw.records.map(r=>{
   if(!r||typeof r.id!=='string'||! /^[a-zA-Z0-9_-]{1,100}$/.test(r.id)||recordIDs.has(r.id)||!Number.isSafeInteger(r.amount)||r.amount<=0||r.amount>MAX_AMOUNT||!keys.has(r.categoryId)||!dateOK(r.date)||typeof r.note!=='string'||r.note.length>200||!Number.isSafeInteger(r.createdAt)||r.createdAt<0)throw Error('記帳明細有誤，無法還原。');
-  recordIDs.add(r.id);return {id:r.id,amount:r.amount,categoryId:r.categoryId,date:r.date,note:r.note,createdAt:r.createdAt};
+  recordIDs.add(r.id);const rec={id:r.id,amount:r.amount,categoryId:r.categoryId,date:r.date,note:r.note,createdAt:r.createdAt};
+  if(r.originalCurrency==='TWD'){
+   if(!Number.isSafeInteger(r.originalAmount)||r.originalAmount<1||r.originalAmount>MAX_AMOUNT||!validRate(r.fxRate)||!dateOK(r.fxDate)||!['reference','estimated','manual'].includes(r.fxStatus)||Math.round(r.originalAmount*r.fxRate)!==r.amount)throw Error('台幣匯率資料有誤，已停止以保護帳本。');
+   Object.assign(rec,{originalCurrency:'TWD',originalAmount:r.originalAmount,fxRate:r.fxRate,fxDate:r.fxDate,fxStatus:r.fxStatus});
+  }else if(r.originalCurrency!==undefined&&r.originalCurrency!=='JPY')throw Error('不支援的原始幣別。');
+  return rec;
  });
  return {schema:SCHEMA,currency:'JPY',categories,records,meta:{lastExport:typeof raw.meta?.lastExport==='string'?raw.meta.lastExport:null}};
 }
@@ -257,7 +323,7 @@ function showCloudConflict(){
  const descriptions=cloudConflict.slice(0,20).map(c=>{const describe=x=>!x?'（已刪除）':c.type==='支出'?`${esc(x.date)} · ${money(x.amount)}${x.note?' · '+esc(x.note):''}`:esc(x.name);return `<p class="hint">${esc(c.type)}：本機 ${describe(c.local)}<br>雲端 ${describe(c.remote)}</p>`;}).join('');
  sheet('處理同步衝突',`<p class="subtext">${cloudConflict.length} 個項目在兩端都有不同變更。未衝突項目仍會合併。請先匯出完整備份；以下選擇僅適用於衝突項目。</p>${descriptions}${cloudConflict.length>20?'<p class="hint">另有其他衝突項目。</p>':''}<button class="primary" data-action="cloud-keep-local">衝突項目保留本機版本</button><button class="secondary" data-action="cloud-keep-remote">衝突項目保留雲端版本</button><button class="secondary" data-action="close-modal">取消，稍後處理</button>`);
 }
-window.addEventListener('online',()=>{if(!cloudConn)initCloud();else scheduleCloud(100);cloudUI();});
+window.addEventListener('online',()=>{if(!cloudConn)initCloud();else scheduleCloud(100);cloudUI();ensureEntryQuote(true);});
 window.addEventListener('offline',()=>{cloudVerified=false;cloudUI();});
 setInterval(()=>{if(!PREVIEW&&!document.hidden&&navigator.onLine&&state){if(!cloudConn)initCloud();else if(cloudUser&&!cloudRunning&&!cloudConflict)scheduleCloud(100);}},60000);
 
@@ -294,12 +360,13 @@ function entryHTML(){
  const active=state.categories.filter(c=>!c.archived);if(!active.some(c=>c.id===draft.categoryId))draft.categoryId=UNC;
  const dayRecords=state.records.filter(r=>r.date===draft.date);
  return `<header class="top"><div><h1 class="brand">Money</h1><p class="eyebrow" id="cloud-status" data-status="${cloudError?'error':cloudVerified&&!cloudPending()&&navigator.onLine?'ok':'pending'}">${esc(cloudStatus())}</p></div><div class="top-actions"><div class="date-controls"><label class="date-chip">${icon('calendar')}<span id="date-label">${esc(dateLabel(draft.date))}</span><input id="entry-date" aria-label="記帳日期" type="date" min="1900-01-01" max="9999-12-31" value="${esc(draft.date)}"></label></div>${iconButton('gear','settings','設定')}</div></header>
- <div class="amount"><div class="amount-label" id="amount-label"><span class="amount-formula" id="amount-formula">支出金額 · JPY</span><span class="amount-result" id="amount-result" hidden></span></div><div id="amount-box" class="amount-display"><span class="yen">¥</span><output id="amount" aria-live="polite">0</output></div></div>
+ <div class="amount"><div class="amount-label" id="amount-label"><button type="button" class="currency-toggle" id="currency-toggle" data-action="currency" aria-label="切換日圓及台幣">JPY</button><span class="amount-formula" id="amount-formula">支出金額</span><span class="amount-result" id="amount-result" hidden></span></div><div id="amount-box" class="amount-display"><span class="yen" id="currency-symbol">¥</span><output id="amount" aria-live="polite">0</output><span id="fx-converted" class="fx-converted" hidden></span></div></div>
  <div class="section-label"><span>消費類別</span><span class="small">選填 · 可事後修改</span></div><div class="cat-grid" aria-label="消費類別">${active.map(c=>`<button class="cat-chip" data-cat="${esc(c.id)}" aria-pressed="${c.id===draft.categoryId}" style="--selected:${selectedColor(c.color)}" title="${esc(c.name)}">${dot(c.color)}<span>${esc(c.name)}</span></button>`).join('')}<button class="cat-chip add" data-action="add-category">＋ 新增</button></div>
  <label class="note-wrap">${icon('note')}<input id="entry-note" type="text" maxlength="200" autocomplete="off" aria-label="備註" placeholder="新增備註" value="${esc(draft.note)}"></label>
  <div class="key-area"><div class="keypad" aria-label="數字鍵盤">${['1','2','3','4','5','6','7','8','9','+','0','back'].map(k=>`<button class="key ${k==='+'||k==='back'?'mod':''}" data-key="${k}" ${k==='back'?'aria-label="刪除末位"':k==='+'?'aria-label="加法"':''}>${k==='back'?icon('backspace'):k}</button>`).join('')}</div><div id="save-motion" class="save-motion"><button id="save" class="primary save" data-action="save">記帳</button></div><p id="day-summary" class="today-line" data-date="${draft.date}">${esc(draft.date===localDate()?'今日':dateLabel(draft.date))}已記帳 ${dayRecords.length} 筆　·　${money(sum(dayRecords))}</p></div>`;
 }
-function syncEntry(){if(tab!=='entry')return;const out=$('#amount');if(!out)return;const total=amountTotal(draft.amount),current=amountCurrent(draft.amount),calculating=draft.amount.includes('+');out.value=current.toLocaleString('ja-JP');out.textContent=out.value;$('#amount-box').classList.toggle('long',String(current).length>=7);const amountLabel=$('#amount-label'),formulaEl=$('#amount-formula'),resultEl=$('#amount-result');if(amountLabel&&formulaEl&&resultEl){const formula=calculating?amountExpression(draft.amount):'支出金額 · JPY',result=calculating?'= '+total.toLocaleString('ja-JP'):'';if(formulaEl.textContent!==formula)formulaEl.textContent=formula;if(resultEl.textContent!==result)resultEl.textContent=result;resultEl.hidden=!calculating;amountLabel.title=calculating?formula+' '+result:'';amountLabel.classList.toggle('calculation',calculating);if(calculating)formulaEl.scrollLeft=formulaEl.scrollWidth;}const saveBtn=$('#save');const feedback=feedbackActive();saveBtn.disabled=busy||loadFailed||!amountReady(draft.amount);saveBtn.classList.toggle('saved',feedback);const labelText=feedback?'✓ 已記帳':'記帳';if(saveBtn.textContent!==labelText)saveBtn.textContent=labelText;screen.querySelectorAll('[data-cat]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.cat===draft.categoryId)));const label=$('#date-label');if(label)label.textContent=dateLabel(draft.date);const dateInput=$('#entry-date');if(dateInput&&dateInput.value!==draft.date)dateInput.value=draft.date;const summary=$('#day-summary');if(summary){const list=state.records.filter(r=>r.date===draft.date);summary.dataset.date=draft.date;summary.textContent=`${draft.date===localDate()?'今日':dateLabel(draft.date)}已記帳 ${list.length} 筆　·　${money(sum(list))}`;}}
+function syncEntry(){if(tab!=='entry')return;const out=$('#amount');if(!out)return;const total=amountTotal(draft.amount),current=amountCurrent(draft.amount),calculating=draft.amount.includes('+');out.value=current.toLocaleString('ja-JP');out.textContent=out.value;const box=$('#amount-box'),isTWD=entryCurrency==='TWD';box.classList.toggle('long',String(current).length>=7);box.classList.toggle('is-twd',isTWD);box.classList.toggle('fx-long',isTWD&&(String(current).length>=6||String(converted(total,fxKey===draft.date?fxQuote:null)||0).length>=7));$('#currency-symbol').textContent=isTWD?'NT$':'¥';const currencyButton=$('#currency-toggle');currencyButton.textContent=(isTWD?'🇹🇼 TWD':'🇯🇵 JPY')+' ▾';currencyButton.setAttribute('aria-label','目前 '+entryCurrency+'，點擊切換幣別');const fxEl=$('#fx-converted'),q=fxKey===draft.date?fxQuote:null;fxEl.hidden=!isTWD;if(isTWD){const value=converted(total,q);fxEl.textContent=value===null?(fxLoading?'匯率載入中…':'匯率待設定'):(calculating?'合計 ':'')+'≈ '+money(value)+(q.status==='estimated'?'*':'');fxEl.title=q?quoteLabel(q)+' '+rateText(q.rate)+' · '+q.date+(q.status==='estimated'?'（* 暫估，可於明細編輯）':''):'無可用匯率時，記帳前可手動輸入';fxEl.setAttribute('aria-label',fxEl.textContent+' '+fxEl.title);}
+ const amountLabel=$('#amount-label'),formulaEl=$('#amount-formula'),resultEl=$('#amount-result');if(amountLabel&&formulaEl&&resultEl){const formula=calculating?amountExpression(draft.amount):'支出金額',result=calculating?'= '+total.toLocaleString('ja-JP'):'';if(formulaEl.textContent!==formula)formulaEl.textContent=formula;if(resultEl.textContent!==result)resultEl.textContent=result;resultEl.hidden=!calculating;amountLabel.title=calculating?formula+' '+result:'';amountLabel.classList.toggle('calculation',calculating);if(calculating)formulaEl.scrollLeft=formulaEl.scrollWidth;}const saveBtn=$('#save');const feedback=feedbackActive();saveBtn.disabled=busy||loadFailed||!amountReady(draft.amount);saveBtn.classList.toggle('saved',feedback);const labelText=feedback?'✓ 已記帳':'記帳';if(saveBtn.textContent!==labelText)saveBtn.textContent=labelText;screen.querySelectorAll('[data-cat]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.cat===draft.categoryId)));const label=$('#date-label');if(label)label.textContent=dateLabel(draft.date);const dateInput=$('#entry-date');if(dateInput&&dateInput.value!==draft.date)dateInput.value=draft.date;const summary=$('#day-summary');if(summary){const list=state.records.filter(r=>r.date===draft.date);summary.dataset.date=draft.date;summary.textContent=`${draft.date===localDate()?'今日':dateLabel(draft.date)}已記帳 ${list.length} 筆　·　${money(sum(list))}`;}}
 function trendHTML(){
  const current=thisMonth();const right=monthIndex(current);let left=Math.max(monthIndex('1900-01'),right-5);
  if(month<=current)left=Math.min(left,monthIndex(month));
@@ -323,7 +390,7 @@ function reviewHTML(){
  <section class="summary"><div class="caption">本月總支出</div><div class="summary-total">${money(total)}</div><div class="summary-bottom"><span>共 ${records.length} 筆記錄</span><span>${comparison}</span></div><div class="summary-bar" role="img" aria-label="分類支出比例">${total?groups.filter(c=>c.total>0).map(c=>`<span style="width:${100*c.total/total}%;background:${c.color}"></span>`).join(''):''}</div></section>
  <h2 class="block-title">花在哪裡</h2><div class="panel spend-groups">${groups.length?groups.map(c=>`<button class="spend-row" data-filter="${esc(c.id)}" aria-pressed="${filter===c.id}" style="--selected:${selectedColor(c.color)}"><span class="spend-name">${dot(c.color)}<span class="spend-label">${esc(c.name)}${c.archived?' <small>（已封存）</small>':''}</span></span><span class="spend-amount">${money(c.total)}</span><span class="spend-close" aria-hidden="true">${filter===c.id?icon('close'):''}</span></button>`).join(''):`<div class="empty">${icon('wallet')}這個月還沒有記帳資料</div>`}</div>
  ${trendHTML()}
- <h2 class="block-title">記帳明細 ${filter?`<button class="filter-clear" data-action="clear-filter" style="--selected:${selectedColor(categoryOf(filter).color)}">${esc(categoryOf(filter).name)} ×</button>`:`<small>${records.length} 筆 · 點選編輯</small>`}</h2>${days.length?days.map(day=>{const list=visible.filter(r=>r.date===day);return `<div class="day-title"><span>${esc(dateLabel(day))}</span><span>${money(sum(list))}</span></div><div class="panel">${list.map(r=>{const c=categoryOf(r.categoryId);return `<button class="item" data-record="${esc(r.id)}"><span class="item-main">${dot(c.color)}<span><span class="item-title">${esc(c.name)}</span>${r.note?`<span class="item-meta" style="display:block">${esc(r.note)}</span>`:''}</span></span><span class="item-right">${money(r.amount)}</span>${icon('right','chev')}</button>`;}).join('')}</div>`;}).join(''):`<div class="panel"><div class="empty">${filter?'本月沒有此類別的記帳明細。':'尚無明細，開始記下第一筆支出吧。'}</div></div>`}</div>`;
+ <h2 class="block-title">記帳明細 ${filter?`<button class="filter-clear" data-action="clear-filter" style="--selected:${selectedColor(categoryOf(filter).color)}">${esc(categoryOf(filter).name)} ×</button>`:`<small>${records.length} 筆 · 點選編輯</small>`}</h2>${days.length?days.map(day=>{const list=visible.filter(r=>r.date===day);return `<div class="day-title"><span>${esc(dateLabel(day))}</span><span>${money(sum(list))}</span></div><div class="panel">${list.map(r=>{const c=categoryOf(r.categoryId);return `<button class="item" data-record="${esc(r.id)}"><span class="item-main">${dot(c.color)}<span><span class="item-title">${esc(c.name)}</span>${r.originalCurrency==='TWD'&&!r.note?` <span class="fx-record-inline">${esc(twd(r.originalAmount)+(r.fxStatus==='estimated'?'*':''))}</span>`:''}${r.note?`<span class="item-meta ${r.originalCurrency==='TWD'?'fx-record-meta':''}" style="display:block">${esc([r.originalCurrency==='TWD'?twd(r.originalAmount)+(r.fxStatus==='estimated'?'*':''):'',r.note].filter(Boolean).join(' · '))}</span>`:''}</span></span><span class="item-right">${money(r.amount)}</span>${icon('right','chev')}</button>`;}).join('')}</div>`;}).join(''):`<div class="panel"><div class="empty">${filter?'本月沒有此類別的記帳明細。':'尚無明細，開始記下第一筆支出吧。'}</div></div>`}</div>`;
 }
 function categoriesHTML(){
  const active=state.categories.filter(c=>!c.archived), archived=state.categories.filter(c=>c.archived);const count=key=>state.records.filter(r=>r.categoryId===key).length;
@@ -331,17 +398,19 @@ function categoriesHTML(){
  return `${heading('我的類別','YOUR CATEGORIES')}<p class="subtext">按照自己的消費習慣，新增、改名或排序。修改類別會同步反映在過去的記帳明細。</p><div class="action-row"><button class="primary" data-action="add-category">${icon('plus')} 新增類別</button></div><h2 class="block-title">使用中 <small>${active.length} 個類別</small></h2><div class="panel cat-manager">${active.map(row).join('')}</div>${archived.length?`<h2 class="block-title">已封存 <small>歷史記錄仍保留</small></h2><div class="panel">${archived.map(row).join('')}</div>`:''}<p class="hint">不再使用的類別可以封存，歷史記帳仍保留。沒有記帳紀錄的類別可以永久刪除。</p>`;
 }
 function settingRow(ico,title,desc,action,disabled=false){return `<button class="item setting-row" data-action="${action}" ${disabled?'disabled':''}><span class="item-main"><span class="setting-icon">${icon(ico)}</span><span><span class="item-title">${title}</span><span class="item-meta" style="display:block">${desc}</span></span></span>${icon('right','chev')}</button>`;}
-function settingsHTML(){const stat=storageStatus==='granted'?'瀏覽器已授予持久儲存':storageStatus==='denied'?'尚未授予，請定期備份':'視瀏覽器支援而定';return `${heading('設定','PREFERENCES','entry')}${cloudSettings()}<h2 class="block-title">資料與備份</h2><div class="panel">${settingRow('download','匯出完整備份','JSON · 記帳資料及所有類別','backup')}${settingRow('upload','還原備份','讀取 JSON 檔案，確認後取代目前帳本','restore')}${settingRow('file','匯出 CSV','Excel / Numbers 可開啟','csv')}</div><p class="hint">${state.records.length} 筆支出 · ${state.categories.length} 個類別<br>${state.meta.lastExport?'最近匯出：'+esc(state.meta.lastExport):'尚未匯出過完整備份'}<br>備份請存到 iCloud Drive 或其他安全的位置。JSON 才能完整還原，CSV 適合整理分析。</p><h2 class="block-title">本機儲存</h2><div class="panel">${settingRow('shield','申請持久儲存',stat,'persist',PREVIEW||!navigator.storage?.persist)}</div><p class="hint">未登入時僅在本機儲存。登入後將帳本同步至你的 Firebase 帳號，沒有廣告或 Analytics。換手機或刪除 App 前請先確認已同步並備份。</p><h2 class="block-title">App</h2><div class="panel">${settingRow('refresh','檢查更新','更新介面與功能，不會清除記帳資料','check-update',PREVIEW)}</div><div class="version"><span>Money · JPY ONLY</span><span>v${VERSION}</span></div>`;}
+function settingsHTML(){const stat=storageStatus==='granted'?'瀏覽器已授予持久儲存':storageStatus==='denied'?'尚未授予，請定期備份':'視瀏覽器支援而定';return `${heading('設定','PREFERENCES','entry')}${cloudSettings()}<h2 class="block-title">資料與備份</h2><div class="panel">${settingRow('download','匯出完整備份','JSON · 記帳資料及所有類別','backup')}${settingRow('upload','還原備份','讀取 JSON 檔案，確認後取代目前帳本','restore')}${settingRow('file','匯出 CSV','Excel / Numbers 可開啟','csv')}</div><p class="hint">${state.records.length} 筆支出 · ${state.categories.length} 個類別<br>${state.meta.lastExport?'最近匯出：'+esc(state.meta.lastExport):'尚未匯出過完整備份'}<br>備份請存到 iCloud Drive 或其他安全的位置。JSON 才能完整還原，CSV 適合整理分析。</p><h2 class="block-title">本機儲存</h2><div class="panel">${settingRow('shield','申請持久儲存',stat,'persist',PREVIEW||!navigator.storage?.persist)}</div><p class="hint">未登入時僅在本機儲存。登入後將帳本同步至你的 Firebase 帳號，沒有廣告或 Analytics。換手機或刪除 App 前請先確認已同步並備份。</p><h2 class="block-title">App</h2><div class="panel">${settingRow('refresh','檢查更新','更新介面與功能，不會清除記帳資料','check-update',PREVIEW)}</div><div class="version"><span>Money · JPY / TWD</span><span>v${VERSION}</span></div>`;}
 function sheet(title,body){modal.innerHTML=`<div class="sheet"><div class="sheet-top"><h2 id="modal-title">${title}</h2><button class="sheet-close" data-action="close-modal" aria-label="關閉">${icon('close')}</button></div>${body}</div>`;if(!modal.open)modal.showModal();}
 function formError(message){let e=$('.form-error',modal);if(e){e.hidden=false;e.textContent=message;}}
 function openCategory(key=null){const c=key?state.categories.find(x=>x.id===key):null;if(key&&!c)return;const picked=c?.color||PALETTE[(state.categories.length-1)%PALETTE.length];const count=c?state.records.filter(r=>r.categoryId===c.id).length:0;
  sheet(c?'編輯類別':'新增類別',`<form id="category-form" data-id="${c?esc(c.id):''}"><label class="field">類別名稱<input name="name" required maxlength="20" placeholder="例如：咖啡、房租、旅行" value="${esc(c?.name||'')}" ${c?.id===UNC?'readonly':''}></label><div class="field"><span>類別顏色</span><div class="swatches">${PALETTE.map(color=>`<button type="button" class="swatch" style="--dot:${color}" data-color="${color}" aria-label="顏色 ${color}" aria-pressed="${picked.toUpperCase()===color.toUpperCase()}"></button>`).join('')}<label class="swatch custom-swatch ${PALETTE.some(x=>x.toLowerCase()===picked.toLowerCase())?'':'custom-selected'}" style="--custom:${picked}">${icon('plus')}<input type="color" aria-label="自訂顏色" name="color" value="${picked}"></label></div></div><p class="form-error" hidden></p><button class="primary" type="submit">${c?'儲存修改':'新增類別'}</button></form>${c&&c.id!==UNC?`<button class="secondary" data-action="archive" data-id="${esc(c.id)}">${c.archived?'恢復使用':'封存類別（保留歷史記錄）'}</button>${count===0?`<button class="secondary danger" data-action="delete-category" data-id="${esc(c.id)}">永久刪除類別</button>`:`<p class="hint">此類別有 ${count} 筆記帳紀錄，為保護歷史帳目，暫不可刪除。將這些支出改為其他類別後即可刪除。</p>`}`:''}`);
 }
 function syncSwatches(input){const selected=PALETTE.some(c=>c.toLowerCase()===input.value.toLowerCase());modal.querySelectorAll('[data-color]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.color.toLowerCase()===input.value.toLowerCase())));const custom=$('.custom-swatch',modal);if(custom){custom.classList.toggle('custom-selected',!selected);custom.style.setProperty('--custom',input.value);}}
-function openRecord(key){const r=state.records.find(r=>r.id===key);if(!r)return;sheet('編輯支出',`<form id="record-form" data-id="${esc(r.id)}"><label class="field">金額（JPY）<input name="amount" type="number" inputmode="numeric" min="1" max="${MAX_AMOUNT}" step="1" value="${r.amount}" required></label><label class="field">類別<select name="category">${state.categories.filter(c=>!c.archived||c.id===r.categoryId).map(c=>`<option value="${esc(c.id)}" ${c.id===r.categoryId?'selected':''}>${esc(c.name)}${c.archived?'（已封存）':''}</option>`).join('')}</select></label><label class="field">日期<input name="date" type="date" min="1900-01-01" max="9999-12-31" value="${esc(r.date)}" required></label><label class="field">備註<input name="note" type="text" maxlength="200" value="${esc(r.note)}"></label><p class="form-error" hidden></p><button class="primary" type="submit">儲存修改</button></form><button class="secondary danger" data-action="delete-record" data-id="${esc(r.id)}">刪除這筆支出</button>`);}
-function chooseDate(value){draft.date=value;datePinned=value!==localDate();}
+let editQuote=null,editQuoteManual=false,editOriginalDate='';
+function syncRecordFX(){const form=$('#record-form',modal);if(!form||!editQuote)return;const rate=$('#record-fx-rate',form),amount=$('input[name=amount]',form);if(rate){rate.textContent='匯率 '+rateText(editQuote.rate)+' ▾';rate.title=quoteLabel(editQuote)+' · '+editQuote.date;}const out=$('#record-fx-preview',form);if(out)out.textContent='≈ '+money(converted(Number(amount.value)||0,editQuote));}
+function openRecord(key){const r=state.records.find(r=>r.id===key);if(!r)return;const foreign=r.originalCurrency==='TWD';editQuote=foreign?recordQuote(r):null;editQuoteManual=false;editOriginalDate=r.date;sheet('編輯支出',`<form id="record-form" data-id="${esc(r.id)}">${foreign?`<div class="field"><div class="fx-edit-caption"><label for="record-amount">金額（TWD）</label><button type="button" id="record-fx-rate" class="fx-edit-rate" data-action="record-fx">匯率 ${esc(rateText(r.fxRate))} ▾</button></div><div class="fx-edit-input"><input id="record-amount" aria-label="原始台幣金額" name="amount" type="number" inputmode="numeric" min="1" max="${MAX_AMOUNT}" step="1" value="${r.originalAmount}" required><span id="record-fx-preview">≈ ${money(r.amount)}</span></div></div>`:`<label class="field">金額（JPY）<input name="amount" type="number" inputmode="numeric" min="1" max="${MAX_AMOUNT}" step="1" value="${r.amount}" required></label>`}<label class="field">類別<select name="category">${state.categories.filter(c=>!c.archived||c.id===r.categoryId).map(c=>`<option value="${esc(c.id)}" ${c.id===r.categoryId?'selected':''}>${esc(c.name)}${c.archived?'（已封存）':''}</option>`).join('')}</select></label><label class="field">日期<input name="date" type="date" min="1900-01-01" max="9999-12-31" value="${esc(r.date)}" required></label><label class="field">備註<input name="note" type="text" maxlength="200" value="${esc(r.note)}"></label><p class="form-error" hidden></p><button class="primary" type="submit">儲存修改</button></form><button class="secondary danger" data-action="delete-record" data-id="${esc(r.id)}">刪除這筆支出</button>`);}
+function chooseDate(value){const changed=draft.date!==value;draft.date=value;datePinned=value!==localDate();if(changed)ensureEntryQuote();}
 function resetDraft(keepDate=false){if(!keepDate)datePinned=false;draft={amount:'',categoryId:UNC,date:datePinned?draft.date:localDate(),note:''};}
-function go(page){if(drag||!['entry','review','categories','settings'].includes(page))return;if(page==='settings'&&tab!=='settings')settingsReturnTab=tab;if(page==='review'&&tab!=='review'&&(tab!=='settings'||settingsReturnTab!=='review')){month=thisMonth();trendView=null;trendJump=null;trendAlignCurrent=true;}else if(page==='review'&&!trendView)trendJump=month;tab=page;render();screen.scrollTop=0;}
+function go(page){if(drag||!['entry','review','categories','settings'].includes(page))return;if(page==='settings'&&tab!=='settings')settingsReturnTab=tab;if(page==='review'&&tab!=='review'&&(tab!=='settings'||settingsReturnTab!=='review')){month=thisMonth();trendView=null;trendJump=null;trendAlignCurrent=true;}else if(page==='review'&&!trendView)trendJump=month;tab=page;render();if(page==='entry')ensureEntryQuote();screen.scrollTop=0;}
 function digit(k){
  if(busy)return;
  let next=draft.amount;
@@ -358,12 +427,19 @@ function digit(k){
  if(amountTotal(next)>MAX_AMOUNT){notify('金額上限 '+money(MAX_AMOUNT),true);return;}
  saveFeedbackUntil=0;draft.amount=next;syncEntry();
 }
-async function save(){const amount=amountTotal(draft.amount);if(!amountReady(draft.amount)||!dateOK(draft.date)||busy)return;const entry={id:id(),amount,categoryId:draft.categoryId,date:draft.date,note:draft.note.trim().slice(0,200),createdAt:Date.now()};
- if(await commit(s=>{if(!s.categories.some(c=>c.id===entry.categoryId))entry.categoryId=UNC;s.records.push(entry);})){selectMonth(entry.date.slice(0,7));filter=null;resetDraft(true);showSaveFeedback();render();playSaveCoin();}}
+async function save(){const original=amountTotal(draft.amount);if(!amountReady(draft.amount)||!dateOK(draft.date)||busy||rateDialog.open)return;let amount=original,extra={};
+ if(entryCurrency==='TWD'){
+  const q=fxKey===draft.date?fxQuote:null;
+  if(!q){if(fxLoading){notify('正在取得匯率，請稍後再按記帳。');return;}
+   const date=draft.date;openRateEditor(null,date,original,manual=>{++fxToken;fxKey=date;fxQuote=manual;fxLoading=false;syncEntry();notify('匯率已套用，確認金額後按記帳。');});return;}
+  amount=converted(original,q);if(!Number.isSafeInteger(amount)||amount<1||amount>MAX_AMOUNT){notify('換算後日圓金額超出記帳範圍。',true);return;}extra=fxFields(original,q);
+ }
+ const entry={id:id(),amount,categoryId:draft.categoryId,date:draft.date,note:draft.note.trim().slice(0,200),createdAt:Date.now(),...extra};
+ if(await commit(s=>{if(!s.categories.some(c=>c.id===entry.categoryId))entry.categoryId=UNC;s.records.push(entry);})){selectMonth(entry.date.slice(0,7));filter=null;resetDraft(true);if(fxQuote?.status==='manual'){fxQuote=null;fxKey='';fxAttempt=0;}showSaveFeedback();render();ensureEntryQuote();playSaveCoin();}}
 function downloadFile(name,content,type){const blob=new Blob([content],{type});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);}
 async function exportBackup(){if(busy)return;try{const latest=await readState();const payload={format:'MINI_EXPENSE_BACKUP',exportedAt:new Date().toISOString(),data:latest};downloadFile(`Money-backup-${localDate()}.json`,JSON.stringify(payload,null,2),'application/json');if(await commit(s=>{s.meta.lastExport=localDate();})){render();notify('已產生備份檔，請確認儲存位置。');}}catch(e){notify(e.message||'備份匯出失敗。',true);}}
 function csvCell(s){let v=String(s);if(/^[\s]*[=+\-@\t\r\n]/.test(v))v="'"+v;return '"'+v.replace(/"/g,'""')+'"';}
-async function exportCSV(){try{const latest=await readState();const map=new Map(latest.categories.map(c=>[c.id,c.name]));const lines=[['日期','類別','金額 (JPY)','備註'].map(csvCell).join(',')];latest.records.slice().sort((a,b)=>a.date.localeCompare(b.date)||a.createdAt-b.createdAt).forEach(r=>lines.push([r.date,map.get(r.categoryId),r.amount,r.note].map(csvCell).join(',')));downloadFile(`Money-expenses-${localDate()}.csv`,'\uFEFF'+lines.join('\r\n'),'text/csv;charset=utf-8');notify('已產生 CSV 檔。');}catch(e){notify('CSV 匯出失敗。',true);}}
+async function exportCSV(){try{const latest=await readState();const map=new Map(latest.categories.map(c=>[c.id,c.name]));const lines=[['日期','類別','金額 (JPY)','備註','原幣','原始金額','匯率 (JPY/TWD)','匯率日期','匯率類型'].map(csvCell).join(',')];latest.records.slice().sort((a,b)=>a.date.localeCompare(b.date)||a.createdAt-b.createdAt).forEach(r=>lines.push([r.date,map.get(r.categoryId),r.amount,r.note,r.originalCurrency||'JPY',r.originalAmount??r.amount,r.fxRate??'',r.fxDate??'',r.fxStatus??''].map(csvCell).join(',')));downloadFile(`Money-expenses-${localDate()}.csv`,'\uFEFF'+lines.join('\r\n'),'text/csv;charset=utf-8');notify('已產生 CSV 檔。');}catch(e){notify('CSV 匯出失敗。',true);}}
 let restoreData=null;
 $('#restore-file').addEventListener('change',async e=>{const file=e.target.files?.[0];e.target.value='';if(!file)return;restoreData=null;try{if(file.size>80*1024*1024)throw Error('備份檔過大。');const obj=JSON.parse(await file.text());if(obj.format!=='MINI_EXPENSE_BACKUP')throw Error('請選擇 Money 或舊版 MINI 匯出的 JSON 完整備份。');restoreData=validate(obj.data);sheet('確認還原備份',`<p class="subtext">此備份有 ${restoreData.records.length} 筆支出、${restoreData.categories.length} 個類別。</p><p class="hint">還原會取代目前所有 ${state.records.length} 筆支出和類別。已啟用雲端同步時，這些變更也會同步至雲端。請先匯出目前資料；若不確定，請取消。</p><button class="primary" data-action="confirm-restore">確認取代並還原</button><button class="secondary" data-action="close-modal">取消</button>`);}catch(e){notify(e.message||'無法讀取備份檔。',true);}});
 modal.addEventListener('close',()=>{restoreData=null;if(cloudRefresh&&!busy){render();cloudRefresh=false;}});
@@ -374,9 +450,9 @@ function onWorkerWaiting(w){waitingWorker=w;const focused=document.activeElement
 async function setupSW(){if(PREVIEW||!('serviceWorker' in navigator)||!window.isSecureContext)return;try{registration=await navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'});if(registration.waiting)onWorkerWaiting(registration.waiting);registration.addEventListener('updatefound',()=>{const w=registration.installing;if(w)w.addEventListener('statechange',()=>{if(w.state==='installed'&&navigator.serviceWorker.controller)onWorkerWaiting(registration.waiting||w);});});navigator.serviceWorker.addEventListener('controllerchange',()=>{if(applyingUpdate)location.reload();});}catch(e){console.warn('Offline shell unavailable',e);notify('離線功能尚未就緒，請確認 HTTPS 與網路。',true);}}
 async function checkUpdate(){if(!registration){notify('離線更新尚未就緒。',true);return;}if(registration.waiting){onWorkerWaiting(registration.waiting);notify('有新版可更新。');return;}if(!navigator.onLine){notify('請連上網路再檢查。',true);return;}try{await registration.update();notify(registration.waiting?'新版已準備好。':'已檢查更新；若有新版將顯示通知。');}catch(e){notify('目前無法檢查更新。',true);}}
 async function action(name,btn){switch(name){
- case 'reload':location.reload();break;case 'entry':go('entry');break;case 'settings':go('settings');break;case 'close-settings':go(settingsReturnTab);break;case 'save':await save();break;
+ case 'reload':location.reload();break;case 'entry':go('entry');break;case 'settings':go('settings');break;case 'close-settings':go(settingsReturnTab);break;case 'save':await save();break;case 'currency':toggleCurrency();break;
  case 'prev-month':selectMonth(shiftMonth(month,-1));render();break;case 'next-month':selectMonth(shiftMonth(month,1));render();break;case 'clear-filter':filter=null;render();break;case 'toggle-trend':trendStacked=!trendStacked;try{localStorage.setItem('money-trend-mode',trendStacked?'structure':'total');}catch(e){}render();break;
- case 'add-category':openCategory();break;case 'close-modal':if(!busy)modal.close();break;
+ case 'record-fx':{const form=$('#record-form',modal);if(!form||!editQuote)break;const date=$('input[name=date]',form).value;openRateEditor(editQuote,dateOK(date)?date:editOriginalDate,()=>Number($('input[name=amount]',form).value),q=>{editQuote=q;editQuoteManual=true;syncRecordFX();});break;}case 'add-category':openCategory();break;case 'close-modal':if(!busy)modal.close();break;
  case 'archive':{const key=btn.dataset.id;if(key===UNC)break;const c=categoryOf(key);if(await commit(s=>{const found=s.categories.find(x=>x.id===key);if(!found)throw Error('找不到類別。');found.archived=!found.archived;})){if(draft.categoryId===key&&categoryOf(key).archived)draft.categoryId=UNC;modal.close();render();notify(c.archived?'類別已恢復':'類別已封存，歷史資料仍保留');}break;}
  case 'delete-category':{const key=btn.dataset.id;if(key===UNC)break;const c=state.categories.find(x=>x.id===key);if(!c)break;if(state.records.some(r=>r.categoryId===key)){notify('此類別已有記帳紀錄，請封存或先修改支出類別。',true);break;}sheet('永久刪除類別？',`<p class="subtext">確定刪除「${esc(c.name)}」？</p><p class="hint">此類別目前沒有支出紀錄。刪除後將從類別清單移除，並同步至雲端，不會刪除任何記帳資料。</p><button class="primary danger" data-action="confirm-delete-category" data-id="${esc(key)}">確認刪除</button><button class="secondary" data-action="cancel-delete-category" data-id="${esc(key)}">取消</button>`);break;}
  case 'cancel-delete-category':openCategory(btn.dataset.id);break;
@@ -414,18 +490,26 @@ document.addEventListener('click',async e=>{const b=e.target.closest('button');i
  if(b.dataset.drag!==undefined)return;
  if(b.dataset.action)await action(b.dataset.action,b);
 });
-document.addEventListener('input',e=>{const el=e.target;if(el.id==='entry-note')draft.note=el.value;if(el.id==='entry-date'&&dateOK(el.value)){chooseDate(el.value);syncEntry();}if(el.name==='color'&&modal.contains(el))syncSwatches(el);});
+document.addEventListener('input',e=>{const el=e.target;if(el.id==='entry-note')draft.note=el.value;if(el.id==='entry-date'&&dateOK(el.value)){chooseDate(el.value);syncEntry();}if(el.name==='color'&&modal.contains(el))syncSwatches(el);if(el.name==='amount'&&modal.contains(el))syncRecordFX();});
 document.addEventListener('change',e=>{if(e.target.id==='review-month'&&dateOK(e.target.value+'-01')){selectMonth(e.target.value);render();}if(e.target.name==='color'&&modal.contains(e.target))syncSwatches(e.target);if(e.target.id==='entry-date'){if(dateOK(e.target.value)){chooseDate(e.target.value);}else{e.target.value=draft.date;}syncEntry();}});
 document.addEventListener('keydown',e=>{if(!state||tab!=='entry'||modal.open||busy||e.altKey||e.ctrlKey||e.metaKey||['INPUT','TEXTAREA','SELECT','BUTTON'].includes(e.target.tagName))return;if(/^\d$/.test(e.key)||e.key==='+'){e.preventDefault();digit(e.key);}else if(e.key==='Backspace'){e.preventDefault();digit('back');}else if(e.key==='Enter'){e.preventDefault();save();}});
 modal.addEventListener('submit',async e=>{e.preventDefault();if(busy)return;const form=e.target, data=new FormData(form);if(form.id==='category-form'){
  const key=form.dataset.id,name=String(data.get('name')||'').trim(),color=String(data.get('color'));if(!name||name.length>20||!colorOK(color)){formError('請輸入有效的類別名稱及顏色。');return;}if(state.categories.some(c=>c.name===name&&c.id!==key)){formError('已有相同名稱的類別，請換一個名稱。');return;}const newKey=key||id();if(await commit(s=>{if(s.categories.some(c=>c.name===name&&c.id!==key))throw Error('已有相同名稱的類別。');if(key){const c=s.categories.find(c=>c.id===key);if(!c)throw Error('找不到類別。');if(key!==UNC)c.name=name;c.color=color;}else{s.categories.push({id:newKey,name,color,archived:false});}})){if(!key&&tab==='entry')draft.categoryId=newKey;modal.close();render();notify(key?'類別已更新':'類別已新增');}
  }else if(form.id==='record-form'){
- const key=form.dataset.id,amount=Number(data.get('amount')),categoryId=String(data.get('category')),date=String(data.get('date')),note=String(data.get('note')||'').trim();if(!Number.isSafeInteger(amount)||amount<1||amount>MAX_AMOUNT||!dateOK(date)||!state.categories.some(c=>c.id===categoryId)||note.length>200){formError('請確認金額、類別與日期。');return;}
- if(await commit(s=>{const r=s.records.find(r=>r.id===key);if(!r)throw Error('找不到這筆支出。');Object.assign(r,{amount,categoryId,date,note});})){selectMonth(date.slice(0,7));modal.close();render();notify('已儲存修改');}
+ const key=form.dataset.id,original=Number(data.get('amount')),categoryId=String(data.get('category')),date=String(data.get('date')),note=String(data.get('note')||'').trim();if(!Number.isSafeInteger(original)||original<1||original>MAX_AMOUNT||!dateOK(date)||!state.categories.some(c=>c.id===categoryId)||note.length>200){formError('請確認金額、類別與日期。');return;}
+ const old=state.records.find(r=>r.id===key);if(!old){formError('找不到這筆支出。');return;}let amount=original,extra={};
+ if(old.originalCurrency==='TWD'){
+  let q=editQuote||recordQuote(old);
+  if(date!==editOriginalDate&&!editQuoteManual&&window.confirm('日期已修改，要使用新日期的參考匯率嗎？取消則保留原匯率。')){
+   const submit=$('button[type=submit]',form);submit.disabled=true;busy=true;try{q=await fetchQuote(date);editQuote=q;editQuoteManual=true;syncRecordFX();}catch(e){formError('無法取得新日期匯率。可手動調整，或重新儲存並選擇保留原匯率。');return;}finally{busy=false;submit.disabled=false;}
+  }
+  amount=converted(original,q);if(!Number.isSafeInteger(amount)||amount<1||amount>MAX_AMOUNT){formError('換算後日圓金額超出記帳範圍。');return;}extra=fxFields(original,q);
+ }
+ if(await commit(s=>{const r=s.records.find(r=>r.id===key);if(!r)throw Error('找不到這筆支出。');Object.assign(r,{amount,categoryId,date,note,...extra});})){selectMonth(date.slice(0,7));modal.close();render();notify('已儲存修改');}
  }});
-document.addEventListener('visibilitychange',async()=>{if(document.hidden){hiddenAt=Date.now();return;}if(!state||busy||loadFailed||modal.open)return;try{state=await readState();if(hiddenAt&&Date.now()-hiddenAt>60000&&!draft.amount&&!draft.note){resetDraft(true);tab='entry';}render();if(registration&&navigator.onLine)registration.update().catch(()=>{});if(!PREVIEW){if(!cloudConn)initCloud();else scheduleCloud(100);}}catch(e){notify('重新讀取資料失敗。',true);}});
+document.addEventListener('visibilitychange',async()=>{if(document.hidden){hiddenAt=Date.now();return;}if(!state||busy||loadFailed||modal.open)return;try{state=await readState();if(hiddenAt&&Date.now()-hiddenAt>60000&&!draft.amount&&!draft.note){resetDraft(true);tab='entry';}render();ensureEntryQuote(true);if(registration&&navigator.onLine)registration.update().catch(()=>{});if(!PREVIEW){if(!cloudConn)initCloud();else scheduleCloud(100);}}catch(e){notify('重新讀取資料失敗。',true);}});
 async function boot(){try{if(PREVIEW){state=defaultState();}else{await openDB();state=await transaction(s=>s);cloudMeta=(await cloudRead()).meta;}
- render();if(!PREVIEW&&navigator.storage?.persisted){navigator.storage.persisted().then(v=>{storageStatus=v?'granted':'unknown';}).catch(()=>{});}setupSW();if(!PREVIEW)initCloud();}catch(e){loadFailed=true;failScreen(e.message||'無法開啟本機資料庫。請使用 Safari 或其他現代瀏覽器。');}}
+ render();ensureEntryQuote();if(!PREVIEW&&navigator.storage?.persisted){navigator.storage.persisted().then(v=>{storageStatus=v?'granted':'unknown';}).catch(()=>{});}setupSW();if(!PREVIEW)initCloud();}catch(e){loadFailed=true;failScreen(e.message||'無法開啟本機資料庫。請使用 Safari 或其他現代瀏覽器。');}}
 document.addEventListener('focusout',()=>{if(cloudRefresh&&!modal.open&&!busy)setTimeout(()=>{if(cloudRefresh&&!modal.open&&!busy&&!['entry-note','entry-date','review-month'].includes(document.activeElement?.id)){render();cloudRefresh=false;}},100);});
 boot();
 })();
