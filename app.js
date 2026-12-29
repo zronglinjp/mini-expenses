@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-const VERSION = '2.5.2';
+const VERSION = '2.6.0';
 const DB_NAME = 'mini-expenses-jpy'; // Never rename on ordinary updates.
 const DB_VERSION = 1;
 const SCHEMA = 1;
@@ -117,6 +117,20 @@ function positionTrend(){
 }
 function feedbackActive(){return Date.now()<saveFeedbackUntil&&!draft.amount;}
 function showSaveFeedback(){saveFeedbackUntil=Date.now()+1300;clearTimeout(saveFeedbackTimer);saveFeedbackTimer=setTimeout(()=>{saveFeedbackUntil=0;syncEntry();},1330);}
+
+// Decorative feedback only: run once after the local write succeeds, never on render/sync.
+function playSaveCoin(){
+ const wrap=$('#save-motion');
+ if(tab!=='entry'||!wrap||window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)return;
+ wrap.querySelector('.save-coin')?.remove();
+ const coin=document.createElement('span');coin.className='save-coin';coin.setAttribute('aria-hidden','true');
+ const symbol='<svg viewBox="0 0 100 100" width="25" height="25" aria-hidden="true"><path d="M26 20 L50 47 L74 20 M50 47 V82 M27 48 H73 M27 66 H73" stroke="#FFFDF5" stroke-width="10.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>';
+ const edge=Array.from({length:48},(_,i)=>`<span class="save-coin-facet" style="transform:rotateZ(${i*7.5}deg) translateY(-15.9px) rotateX(90deg)"></span>`).join('');
+ coin.innerHTML=`<span class="save-coin-spin"><span class="save-coin-edge">${edge}</span><span class="save-coin-face save-coin-front">${symbol}</span><span class="save-coin-face save-coin-back">${symbol}</span></span>`;
+ coin.addEventListener('animationend',e=>{if(e.target===coin)coin.remove();});
+ wrap.appendChild(coin);
+ setTimeout(()=>coin.remove(),700);
+}
 
 const categoryOf=(key)=>state.categories.find(c=>c.id===key)||state.categories.find(c=>c.id===UNC);
 function notify(text,error=false){clearTimeout(toastTimer);notice.textContent=text;notice.className='notice'+(error?' error':'');notice.hidden=false;toastTimer=setTimeout(()=>notice.hidden=true,error?5500:2300);}
@@ -283,7 +297,7 @@ function entryHTML(){
  <div class="amount"><div class="amount-label" id="amount-label"><span class="amount-formula" id="amount-formula">支出金額 · JPY</span><span class="amount-result" id="amount-result" hidden></span></div><div id="amount-box" class="amount-display"><span class="yen">¥</span><output id="amount" aria-live="polite">0</output></div></div>
  <div class="section-label"><span>消費類別</span><span class="small">選填 · 可事後修改</span></div><div class="cat-grid" aria-label="消費類別">${active.map(c=>`<button class="cat-chip" data-cat="${esc(c.id)}" aria-pressed="${c.id===draft.categoryId}" style="--selected:${selectedColor(c.color)}" title="${esc(c.name)}">${dot(c.color)}<span>${esc(c.name)}</span></button>`).join('')}<button class="cat-chip add" data-action="add-category">＋ 新增</button></div>
  <label class="note-wrap">${icon('note')}<input id="entry-note" type="text" maxlength="200" autocomplete="off" aria-label="備註" placeholder="新增備註" value="${esc(draft.note)}"></label>
- <div class="key-area"><div class="keypad" aria-label="數字鍵盤">${['1','2','3','4','5','6','7','8','9','+','0','back'].map(k=>`<button class="key ${k==='+'||k==='back'?'mod':''}" data-key="${k}" ${k==='back'?'aria-label="刪除末位"':k==='+'?'aria-label="加法"':''}>${k==='back'?icon('backspace'):k}</button>`).join('')}</div><button id="save" class="primary save" data-action="save">記帳</button><p id="day-summary" class="today-line" data-date="${draft.date}">${esc(draft.date===localDate()?'今日':dateLabel(draft.date))}已記帳 ${dayRecords.length} 筆　·　${money(sum(dayRecords))}</p></div>`;
+ <div class="key-area"><div class="keypad" aria-label="數字鍵盤">${['1','2','3','4','5','6','7','8','9','+','0','back'].map(k=>`<button class="key ${k==='+'||k==='back'?'mod':''}" data-key="${k}" ${k==='back'?'aria-label="刪除末位"':k==='+'?'aria-label="加法"':''}>${k==='back'?icon('backspace'):k}</button>`).join('')}</div><div id="save-motion" class="save-motion"><button id="save" class="primary save" data-action="save">記帳</button></div><p id="day-summary" class="today-line" data-date="${draft.date}">${esc(draft.date===localDate()?'今日':dateLabel(draft.date))}已記帳 ${dayRecords.length} 筆　·　${money(sum(dayRecords))}</p></div>`;
 }
 function syncEntry(){if(tab!=='entry')return;const out=$('#amount');if(!out)return;const total=amountTotal(draft.amount),current=amountCurrent(draft.amount),calculating=draft.amount.includes('+');out.value=current.toLocaleString('ja-JP');out.textContent=out.value;$('#amount-box').classList.toggle('long',String(current).length>=7);const amountLabel=$('#amount-label'),formulaEl=$('#amount-formula'),resultEl=$('#amount-result');if(amountLabel&&formulaEl&&resultEl){const formula=calculating?amountExpression(draft.amount):'支出金額 · JPY',result=calculating?'= '+total.toLocaleString('ja-JP'):'';if(formulaEl.textContent!==formula)formulaEl.textContent=formula;if(resultEl.textContent!==result)resultEl.textContent=result;resultEl.hidden=!calculating;amountLabel.title=calculating?formula+' '+result:'';amountLabel.classList.toggle('calculation',calculating);if(calculating)formulaEl.scrollLeft=formulaEl.scrollWidth;}const saveBtn=$('#save');const feedback=feedbackActive();saveBtn.disabled=busy||loadFailed||!amountReady(draft.amount);saveBtn.classList.toggle('saved',feedback);const labelText=feedback?'✓ 已記帳':'記帳';if(saveBtn.textContent!==labelText)saveBtn.textContent=labelText;screen.querySelectorAll('[data-cat]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.cat===draft.categoryId)));const label=$('#date-label');if(label)label.textContent=dateLabel(draft.date);const dateInput=$('#entry-date');if(dateInput&&dateInput.value!==draft.date)dateInput.value=draft.date;const summary=$('#day-summary');if(summary){const list=state.records.filter(r=>r.date===draft.date);summary.dataset.date=draft.date;summary.textContent=`${draft.date===localDate()?'今日':dateLabel(draft.date)}已記帳 ${list.length} 筆　·　${money(sum(list))}`;}}
 function trendHTML(){
@@ -345,7 +359,7 @@ function digit(k){
  saveFeedbackUntil=0;draft.amount=next;syncEntry();
 }
 async function save(){const amount=amountTotal(draft.amount);if(!amountReady(draft.amount)||!dateOK(draft.date)||busy)return;const entry={id:id(),amount,categoryId:draft.categoryId,date:draft.date,note:draft.note.trim().slice(0,200),createdAt:Date.now()};
- if(await commit(s=>{if(!s.categories.some(c=>c.id===entry.categoryId))entry.categoryId=UNC;s.records.push(entry);})){selectMonth(entry.date.slice(0,7));filter=null;resetDraft(true);showSaveFeedback();render();}}
+ if(await commit(s=>{if(!s.categories.some(c=>c.id===entry.categoryId))entry.categoryId=UNC;s.records.push(entry);})){selectMonth(entry.date.slice(0,7));filter=null;resetDraft(true);showSaveFeedback();render();playSaveCoin();}}
 function downloadFile(name,content,type){const blob=new Blob([content],{type});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);}
 async function exportBackup(){if(busy)return;try{const latest=await readState();const payload={format:'MINI_EXPENSE_BACKUP',exportedAt:new Date().toISOString(),data:latest};downloadFile(`Money-backup-${localDate()}.json`,JSON.stringify(payload,null,2),'application/json');if(await commit(s=>{s.meta.lastExport=localDate();})){render();notify('已產生備份檔，請確認儲存位置。');}}catch(e){notify(e.message||'備份匯出失敗。',true);}}
 function csvCell(s){let v=String(s);if(/^[\s]*[=+\-@\t\r\n]/.test(v))v="'"+v;return '"'+v.replace(/"/g,'""')+'"';}
