@@ -18,15 +18,15 @@
  const copy = x => JSON.parse(JSON.stringify(x));
  const eq = (a,b) => JSON.stringify(a) === JSON.stringify(b);
  function content(s) {
-  return {schema:s.schema,currency:s.currency,categories:copy(s.categories),records:copy(s.records).sort((a,b)=>a.id.localeCompare(b.id)),meta:{lastExport:null}};
+  return {schema:s.schema,currency:s.currency,categories:copy(s.categories),records:copy(s.records).sort((a,b)=>a.id.localeCompare(b.id)),fixed:copy(s.fixed||[]).sort((a,b)=>a.id.localeCompare(b.id)),memos:copy(s.memos||[]).sort((a,b)=>a.id.localeCompare(b.id)),meta:{lastExport:null}};
  }
  function same(a,b) {return !!a && !!b && eq(content(a),content(b));}
  function merge(base,local,remote,preference=null) {
   const conflicts=[];
   const groups = (key,label) => {
-   const b=new Map(base[key].map(x=>[x.id,x]));
-   const l=new Map(local[key].map(x=>[x.id,x]));
-   const r=new Map(remote[key].map(x=>[x.id,x]));
+   const b=new Map((base[key]||[]).map(x=>[x.id,x]));
+   const l=new Map((local[key]||[]).map(x=>[x.id,x]));
+   const r=new Map((remote[key]||[]).map(x=>[x.id,x]));
    const out=new Map();
    for(const id of new Set([...b.keys(),...l.keys(),...r.keys()])) {
     const bv=b.get(id),lv=l.get(id),rv=r.get(id);
@@ -44,6 +44,7 @@
   };
   const categories=groups('categories','類別');
   const records=groups('records','支出');
+  const fixed=groups('fixed','固定支出'),memos=groups('memos','備忘錄');
   // Restore a referenced category rather than silently dropping or reclassifying its expenses.
   for(const r of records.values())if(!categories.has(r.categoryId)) {
    const c=[...local.categories,...remote.categories,...base.categories].find(x=>x.id===r.categoryId);
@@ -61,7 +62,7 @@
   // Same-name categories created independently keep distinct IDs and their respective records.
   const names=new Set();
   for(const c of cats){const original=c.name;let name=original,n=2;while(names.has(name)){const suffix='（'+n+++'）';name=original.slice(0,20-suffix.length)+suffix;}c.name=name;names.add(name);}
-  return {data:content({schema:local.schema,currency:local.currency,categories:cats,records:[...records.values()]}),conflicts};
+  return {data:content({schema:local.schema,currency:local.currency,categories:cats,records:[...records.values()],fixed:[...fixed.values()],memos:[...memos.values()]}),conflicts};
  }
  function split(data) {
   const text=JSON.stringify(content(data));
