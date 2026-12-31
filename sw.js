@@ -1,5 +1,5 @@
 // Update VERSION with every release; do not delete or rename the IndexedDB database.
-const VERSION = '2.8.0';
+const VERSION = '2.8.2';
 const PREFIX = 'mini-expense-shell:' + self.registration.scope + ':';
 const CACHE = PREFIX + VERSION;
 const SHELL = ['./', './index.html', './styles.css', './app.js', './cloud-sync.js', './manifest.webmanifest', './icon-180.png', './icon-192.png', './icon-512.png', './icon-maskable-512.png'];
