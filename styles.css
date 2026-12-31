@@ -289,3 +289,37 @@
   label.field>select{appearance:none;-webkit-appearance:none;padding-right:30px;background-color:transparent;border-color:transparent;border-image:var(--cc-img-17) 16 fill / 16px / 0 stretch}
  }
 }
+
+/* V2.8.5: explicit inline SVG layers for the memo selector. No border-image
+   or pseudo-element painting on the animated thumb. The rest of v2.8.4 is unchanged. */
+.memo-type-options{border-image:none;background-color:var(--soft);isolation:isolate}
+.memo-type-options[data-svg-ready=true]{background-color:transparent}
+.memo-type-track{position:absolute;inset:0;width:100%;height:100%;z-index:0;pointer-events:none}
+.memo-type-thumb{z-index:1;border:0;background:white;box-shadow:none;border-radius:10px;outline:1.7px solid var(--memo-receive);outline-offset:-1.7px}
+.memo-type-options[data-side=owe] .memo-type-thumb{outline-color:var(--memo-owe)}
+.memo-type-options[data-svg-ready=true] .memo-type-thumb{background:transparent;outline:none}
+.memo-type-thumb::before,.memo-type-thumb::after{content:none;border-image:none}
+.memo-type-thumb>svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+.memo-thumb-owe{opacity:0;transition:opacity .18s ease}
+.memo-type-options[data-side=owe] .memo-thumb-owe{opacity:1}
+.memo-type-options>.memo-type-option{z-index:2}
+@media(prefers-reduced-motion:reduce){.memo-thumb-owe{transition:none!important}}
+
+/* V2.8.6: only the memo editor is top-anchored. Its height can shrink or
+   grow without moving the title and selector; long forms still scroll. */
+.modal.memo-editor{
+ --memo-top:max(12px,5vh,calc(env(safe-area-inset-top,0px) + 8px));
+ --memo-bottom:max(8px,env(safe-area-inset-bottom,0px));
+ position:fixed;inset:0 0 auto;
+ margin:var(--memo-top) auto 0;
+ max-height:min(90vh,calc(100vh - var(--memo-top) - var(--memo-bottom)));
+ overflow-anchor:none;
+ /* Reuse the existing all-corner SVG treatment for a floating dialog. */
+ border-radius:25px;border-image:var(--cc-img-16) 32 fill / 32px / 0 stretch;
+}
+@supports(height:100dvh){
+ .modal.memo-editor{
+  --memo-top:max(12px,5dvh,calc(env(safe-area-inset-top,0px) + 8px));
+  max-height:min(90dvh,calc(100dvh - var(--memo-top) - var(--memo-bottom)));
+ }
+}

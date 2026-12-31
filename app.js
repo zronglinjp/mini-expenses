@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-const VERSION = '2.8.4';
+const VERSION = '2.8.6';
 const DB_NAME = 'mini-expenses-jpy'; // Never rename on ordinary updates.
 const DB_VERSION = 1;
 // Schema 3 adds management arrays. Schemas 1 and 2 remain readable; old apps reject schema 3 instead of dropping new data.
@@ -412,7 +412,7 @@ function categoriesHTML(){
 }
 function settingRow(ico,title,desc,action,disabled=false){return `<button class="item setting-row" data-action="${action}" ${disabled?'disabled':''}><span class="item-main"><span class="setting-icon">${icon(ico)}</span><span><span class="item-title">${title}</span><span class="item-meta" style="display:block">${desc}</span></span></span>${icon('right','chev')}</button>`;}
 function settingsHTML(){const stat=storageStatus==='granted'?'瀏覽器已授予持久儲存':storageStatus==='denied'?'尚未授予，請定期備份':'視瀏覽器支援而定';return `${heading('設定','PREFERENCES','entry')}${cloudSettings()}<h2 class="block-title">資料與備份</h2><div class="panel">${settingRow('download','匯出完整備份','JSON · 記帳、類別、固定支出與備忘錄','backup')}${settingRow('upload','還原備份','讀取 JSON 檔案，確認後取代目前帳本','restore')}${settingRow('file','匯出 CSV','Excel / Numbers 可開啟','csv')}</div><p class="hint">${state.records.length} 筆支出 · ${state.categories.length} 個類別<br>${state.meta.lastExport?'最近匯出：'+esc(state.meta.lastExport):'尚未匯出過完整備份'}<br>備份請存到 iCloud Drive 或其他安全的位置。JSON 才能完整還原，CSV 適合整理分析。</p><h2 class="block-title">本機儲存</h2><div class="panel">${settingRow('shield','申請持久儲存',stat,'persist',PREVIEW||!navigator.storage?.persist)}</div><p class="hint">未登入時僅在本機儲存。登入後將帳本同步至你的 Firebase 帳號，沒有廣告或 Analytics。換手機或刪除 App 前請先確認已同步並備份。</p><h2 class="block-title">App</h2><div class="panel">${settingRow('refresh','檢查更新','更新介面與功能，不會清除記帳資料','check-update',PREVIEW)}</div><div class="version"><span>Money · JPY / TWD</span><span>v${VERSION}</span></div>`;}
-function sheet(title,body){modal.innerHTML=`<div class="sheet"><div class="sheet-top"><h2 id="modal-title">${title}</h2><button class="sheet-close" data-action="close-modal" aria-label="關閉">${icon('close')}</button></div>${body}</div>`;if(!modal.open)modal.showModal();}
+function sheet(title,body,memoEditor=false){modal.classList.toggle('memo-editor',memoEditor);modal.innerHTML=`<div class="sheet"><div class="sheet-top"><h2 id="modal-title">${title}</h2><button class="sheet-close" data-action="close-modal" aria-label="關閉">${icon('close')}</button></div>${body}</div>`;if(!modal.open)modal.showModal();}
 function formError(message){let e=$('.form-error',modal);if(e){e.hidden=false;e.textContent=message;}}
 function openCategory(key=null){const c=key?state.categories.find(x=>x.id===key):null;if(key&&!c)return;const picked=c?.color||PALETTE[(state.categories.length-1)%PALETTE.length];const count=c?state.records.filter(r=>r.categoryId===c.id).length:0;
  sheet(c?'編輯類別':'新增類別',`<form id="category-form" data-id="${c?esc(c.id):''}"><label class="field">類別名稱<input name="name" required maxlength="20" placeholder="例如：咖啡、房租、旅行" value="${esc(c?.name||'')}" ${c?.id===UNC?'readonly':''}></label><div class="field"><span>類別顏色</span><div class="swatches">${PALETTE.map(color=>`<button type="button" class="swatch" style="--dot:${color}" data-color="${color}" aria-label="顏色 ${color}" aria-pressed="${picked.toUpperCase()===color.toUpperCase()}"></button>`).join('')}<label class="swatch custom-swatch ${PALETTE.some(x=>x.toLowerCase()===picked.toLowerCase())?'':'custom-selected'}" style="--custom:${picked}">${icon('plus')}<input type="color" aria-label="自訂顏色" name="color" value="${picked}"></label></div></div><p class="form-error" hidden></p><button class="primary" type="submit">${c?'儲存修改':'新增類別'}</button></form>${c&&c.id!==UNC?`<button class="secondary" data-action="archive" data-id="${esc(c.id)}">${c.archived?'恢復使用':'封存類別（保留歷史記錄）'}</button>${count===0?`<button class="secondary danger" data-action="delete-category" data-id="${esc(c.id)}">永久刪除類別</button>`:`<p class="hint">此類別有 ${count} 筆記帳紀錄，為保護歷史帳目，暫不可刪除。將這些支出改為其他類別後即可刪除。</p>`}`:''}`);
@@ -455,7 +455,7 @@ function csvCell(s){let v=String(s);if(/^[\s]*[=+\-@\t\r\n]/.test(v))v="'"+v;ret
 async function exportCSV(){try{const latest=await readState();const map=new Map(latest.categories.map(c=>[c.id,c.name]));const lines=[['日期','類別','金額 (JPY)','備註','原幣','原始金額','匯率 (JPY/TWD)','匯率日期','匯率類型'].map(csvCell).join(',')];latest.records.slice().sort((a,b)=>a.date.localeCompare(b.date)||a.createdAt-b.createdAt).forEach(r=>lines.push([r.date,map.get(r.categoryId),r.amount,r.note,r.originalCurrency||'JPY',r.originalAmount??r.amount,r.fxRate??'',r.fxDate??'',r.fxStatus??''].map(csvCell).join(',')));downloadFile(`Money-expenses-${localDate()}.csv`,'\uFEFF'+lines.join('\r\n'),'text/csv;charset=utf-8');notify('已產生 CSV 檔。');}catch(e){notify('CSV 匯出失敗。',true);}}
 let restoreData=null;
 $('#restore-file').addEventListener('change',async e=>{const file=e.target.files?.[0];e.target.value='';if(!file)return;restoreData=null;try{if(file.size>80*1024*1024)throw Error('備份檔過大。');const obj=JSON.parse(await file.text());if(obj.format!=='MINI_EXPENSE_BACKUP')throw Error('請選擇 Money 或舊版 MINI 匯出的 JSON 完整備份。');restoreData=validate(obj.data);sheet('確認還原備份',`<p class="subtext">此備份有 ${restoreData.records.length} 筆支出、${restoreData.categories.length} 個類別、${restoreData.fixed.length} 項固定支出及 ${restoreData.memos.length} 項備忘錄。</p><p class="hint">還原會取代目前所有記帳、類別及管理資料（包括 ${state.fixed.length} 項固定支出及 ${state.memos.length} 項備忘錄）。已啟用雲端同步時，這些變更也會同步至雲端。請先匯出目前資料；若不確定，請取消。</p><button class="primary" data-action="confirm-restore">確認取代並還原</button><button class="secondary" data-action="close-modal">取消</button>`);}catch(e){notify(e.message||'無法讀取備份檔。',true);}});
-modal.addEventListener('close',()=>{memoReturn=null;restoreData=null;if(cloudRefresh&&!busy){render();cloudRefresh=false;}});
+modal.addEventListener('close',()=>{stopMemoSelector();memoReturn=null;restoreData=null;if(cloudRefresh&&!busy){render();cloudRefresh=false;}});
 modal.addEventListener('cancel',e=>{if(busy||closeMemoPay())e.preventDefault();});
 modal.addEventListener('click',e=>{if(e.target===modal&&!busy&&!closeMemoPay())modal.close();});
 async function requestPersist(){try{storageStatus=await navigator.storage.persist()?'granted':'denied';render();notify(storageStatus==='granted'?'已授予持久儲存，仍建議定期備份。':'未授予持久儲存，請定期備份。');}catch(e){notify('此瀏覽器無法申請持久儲存。',true);}}
@@ -628,10 +628,33 @@ function payRecordLabel(r){return r.date+' · '+currencyText(r)+' · '+categoryO
 function payRecordOptions(q=''){return payRecordChoices.filter(r=>payRecordLabel(r).toLowerCase().includes(q.toLowerCase())).slice(0,100).map(r=>`<option value="${esc(r.id)}">${esc(payRecordLabel(r))}</option>`).join('');}
 function openFixedPay(key){const f=state.fixed.find(x=>x.id===key);if(!f||!fixedActive(f)||!dueAllowed(f))return;const used=new Set(state.fixed.flatMap(x=>x.payments.map(p=>p.recordId)));payRecordChoices=state.records.filter(r=>!used.has(r.id)).sort((a,b)=>b.date.localeCompare(a.date)||b.createdAt-a.createdAt);sheet('確認付款',`<p class="subtext">${esc(f.name)}${f.nextDate?' · 預計 '+esc(f.nextDate):' · 扣款日未設定'}</p><form id="fixed-pay-form" data-id="${esc(f.id)}"><label class="field">記帳方式<select name="mode">${opt('new','新增一筆正式支出','new')}${opt('link','連結已記帳的支出','new')}</select></label><div data-pay-new>${formDate('date','實際付款日期',localDate(),true)}${formNum('amount',`實際付款金額（${f.currency}）`,f.amount)}${categoryPicker(f.categoryId)}${f.currency==='TWD'?'<label class="field">手動匯率（選填）<span class="fx-rate-equation manage-rate"><span>1 TWD =</span><input name="rate" type="number" inputmode="decimal" min="0.000000001" max="1000" step="any" placeholder="自動取得"><span>JPY</span></span></label><p class="hint">未填時依付款日取得參考匯率。若無法取得，請手動填入。</p>':''}</div><div data-pay-link hidden><label class="field">搜尋已記帳支出<input name="search" placeholder="日期、備註、金額或類別"></label><label class="field">選擇既有支出<select name="record" size="5" aria-label="選擇既有支出">${payRecordOptions()}</select></label><p class="hint">連結既有支出不會再建立新紀錄。最多顯示 100 筆搜尋結果。</p></div><p class="hint">確認後更新下次扣款日；若原本未設定，仍保留未設定，可之後補上。</p>${manageFormEnd('確認並儲存')}</form>`);syncPayForm();}
 function syncPayForm(){const f=$('#fixed-pay-form',modal);if(!f)return;const link=$('[name=mode]',f).value==='link';for(const [sel,show] of [['[data-pay-new]',!link],['[data-pay-link]',link]]){const el=$(sel,f);el.hidden=!show;el.querySelectorAll('input,select').forEach(i=>i.disabled=!show);}const s=$('[name=record]',f);s.required=link;}
-let memoReturn=null;
+let memoReturn=null,memoSelectorObserver=null;
+// Match the supplied round.svg corner control points without border-image painting
+// on the moving layer. Keep the corner extents from v2.8.4 at every width.
+function memoSelectorPath(w,h,extent,inset=0){
+ const pts=[[0,19.2],[0,12.4794],[0,9.11905],[1.30792,6.55211],[2.4584,4.29417],[4.29417,2.4584],[6.55211,1.30792],[9.11905,0],[12.4794,0],[19.2,0]];
+ const a=Math.min(extent,(w-2*inset)/2,(h-2*inset)/2),W=w-2*inset,H=h-2*inset;
+ const point=(p,i)=>{const x=p[0]*a/19.2,y=p[1]*a/19.2;return [[x,y],[W-y,x],[W-x,H-y],[y,H-x]][i].map(v=>+(v+inset).toFixed(4)).join(' ');};
+ let d='M'+point(pts[0],0);for(let i=0;i<4;i++){if(i)d+=' L'+point(pts[0],i);for(let k=1;k<10;k+=3)d+=' C'+pts.slice(k,k+3).map(p=>point(p,i)).join(' ');}return d+' Z';
+}
+function stopMemoSelector(){memoSelectorObserver?.disconnect();memoSelectorObserver=null;}
+function sizeMemoSelector(){
+ const options=$('.memo-type-options',modal);if(!options||!modal.open)return;
+ const track=$('.memo-type-track',options),thumb=$('.memo-type-thumb',options),svg=$('svg',thumb);
+ const size=options.getBoundingClientRect(),t=thumb.getBoundingClientRect();if(!size.width||!t.width||!t.height)return;
+ track.setAttribute('viewBox',`0 0 ${size.width} ${size.height}`);$('path',track).setAttribute('d',memoSelectorPath(size.width,size.height,15.64));
+ svg.setAttribute('viewBox',`0 0 ${t.width} ${t.height}`);const d=memoSelectorPath(t.width,t.height,12.88,.85);svg.querySelectorAll('path').forEach(p=>p.setAttribute('d',d));
+ options.dataset.svgReady='true';
+}
+function initMemoSelector(){
+ stopMemoSelector();const options=$('.memo-type-options',modal);if(!options)return;
+ sizeMemoSelector();if(typeof ResizeObserver==='function'){memoSelectorObserver=new ResizeObserver(sizeMemoSelector);memoSelectorObserver.observe(options);}
+}
+window.addEventListener('resize',sizeMemoSelector);
+
 function openMemo(key=''){
  const m=key?state.memos.find(x=>x.id===key):null;if(key&&!m)return;const d=m||{type:'receive',name:'',person:'',currency:'JPY',amount:'',date:localDate(),due:null,note:'',repayments:[],done:false};
- sheet(m?'編輯備忘錄':'新增備忘錄',`<form id="memo-form" data-id="${esc(key)}"><fieldset class="memo-type-field" ${d.repayments.length?'disabled':''}><legend class="sr-only">類型</legend><div class="memo-type-options" data-kind="${d.type}" data-side="${d.type==='owe'?'owe':'receive'}"><span class="memo-type-thumb" aria-hidden="true"></span>${[['receive','別人欠我'],['owe','我欠別人']].map(([v,label])=>`<label class="memo-type-option ${v}"><input class="sr-only" type="radio" name="type" value="${v}" ${d.type===v?'checked':''}><span>${memoGlyph(v)}${label}</span></label>`).join('')}</div><label class="memo-type-option memo-type-note"><input class="sr-only" type="radio" name="type" value="note" ${d.type==='note'?'checked':''}><span>${memoGlyph('note')}一般備忘</span></label><p class="memo-type-lock" ${d.repayments.length?'':'hidden'}>已有還款紀錄，類型與幣別不可變更。</p></fieldset>${formText('name','標題',d.name,80,true)}<div data-memo-money><div class="manage-grid">${currencySelect(d.currency)}${formNum('amount','金額',d.amount||'')}</div>${formText('person','對象（選填）',d.person)}</div>${formDate('date','日期',d.date,true)}${formDate('due','預計處理／還款日（選填）',d.due)}${noteField(d.note,1000)}${manageFormEnd(m?'儲存修改':'新增備忘錄')}</form>${m?`<div data-memo-history>${m.type==='note'?manageButton('memo-done',m.done?'恢復待處理':'標記完成',m.id):memoPaymentHistory(m)}</div>`:''}${m?manageButton('memo-delete','刪除備忘錄',m.id,'secondary danger'):''}`);syncMemoForm();if(d.repayments.length)$('[name=currency]',modal).disabled=true;
+ sheet(m?'編輯備忘錄':'新增備忘錄',`<form id="memo-form" data-id="${esc(key)}"><fieldset class="memo-type-field" ${d.repayments.length?'disabled':''}><legend class="sr-only">類型</legend><div class="memo-type-options" data-kind="${d.type}" data-side="${d.type==='owe'?'owe':'receive'}"><svg class="memo-type-track" aria-hidden="true" focusable="false"><path fill="#e9ede5"/></svg><span class="memo-type-thumb" aria-hidden="true"><svg focusable="false"><path class="memo-thumb-receive" fill="#ffffff" stroke="#7EBF96" stroke-width="1.7"/><path class="memo-thumb-owe" fill="#ffffff" stroke="#E88978" stroke-width="1.7"/></svg></span>${[['receive','別人欠我'],['owe','我欠別人']].map(([v,label])=>`<label class="memo-type-option ${v}"><input class="sr-only" type="radio" name="type" value="${v}" ${d.type===v?'checked':''}><span>${memoGlyph(v)}${label}</span></label>`).join('')}</div><label class="memo-type-option memo-type-note"><input class="sr-only" type="radio" name="type" value="note" ${d.type==='note'?'checked':''}><span>${memoGlyph('note')}一般備忘</span></label><p class="memo-type-lock" ${d.repayments.length?'':'hidden'}>已有還款紀錄，類型與幣別不可變更。</p></fieldset>${formText('name','標題',d.name,80,true)}<div data-memo-money><div class="manage-grid">${currencySelect(d.currency)}${formNum('amount','金額',d.amount||'')}</div>${formText('person','對象（選填）',d.person)}</div>${formDate('date','日期',d.date,true)}${formDate('due','預計處理／還款日（選填）',d.due)}${noteField(d.note,1000)}${manageFormEnd(m?'儲存修改':'新增備忘錄')}</form>${m?`<div data-memo-history>${m.type==='note'?manageButton('memo-done',m.done?'恢復待處理':'標記完成',m.id):memoPaymentHistory(m)}</div>`:''}${m?manageButton('memo-delete','刪除備忘錄',m.id,'secondary danger'):''}`,true);modal.scrollTop=0;syncMemoForm();initMemoSelector();if(d.repayments.length)$('[name=currency]',modal).disabled=true;
 }
 function syncMemoForm(){
  const f=$('#memo-form',modal);if(!f)return;
@@ -655,7 +678,7 @@ function refreshMemoEditor(key){
 function returnMemoEditor(key){
  const saved=memoReturn;memoReturn=null;
  if(saved&&saved.key===key&&state.memos.some(m=>m.id===key)){
-  modal.replaceChildren(saved.sheet);refreshMemoEditor(key);modal.scrollTop=saved.scroll;
+  modal.classList.add('memo-editor');modal.replaceChildren(saved.sheet);refreshMemoEditor(key);initMemoSelector();modal.scrollTop=saved.scroll;
  }else if(state.memos.some(m=>m.id===key)){openMemo(key);modal.scrollTop=0;}
  else modal.close();
 }
@@ -667,7 +690,7 @@ function openMemoPay(key,all=false){const m=state.memos.find(x=>x.id===key);if(!
   if($('[name=type]:checked',f)?.value!==m.type||$('[name=currency]',f).value!==m.currency||Number($('[name=amount]',f).value)!==m.amount){formError('請先儲存類型、幣別或金額的修改，再登記還款。');$('.form-error',f).scrollIntoView({block:'nearest'});return;}
   memoReturn={key,sheet:$('.sheet',modal),scroll:modal.scrollTop};
  }
- sheet(all?'全部結清':'登記還款',`<p class="subtext">${esc(m.name)} · 尚未結清 ${originalMoney(remaining(m),m.currency)}</p><form id="memo-pay-form" data-id="${esc(m.id)}">${formNum('amount',`還款金額（${m.currency}）`,all?remaining(m):'',1,remaining(m))}${formDate('date','還款日期',localDate(),true)}${manageFormEnd('確認還款')}</form>`);modal.scrollTop=0;}
+ stopMemoSelector();sheet(all?'全部結清':'登記還款',`<p class="subtext">${esc(m.name)} · 尚未結清 ${originalMoney(remaining(m),m.currency)}</p><form id="memo-pay-form" data-id="${esc(m.id)}">${formNum('amount',`還款金額（${m.currency}）`,all?remaining(m):'',1,remaining(m))}${formDate('date','還款日期',localDate(),true)}${manageFormEnd('確認還款')}</form>`);modal.scrollTop=0;}
 async function finishManage(transform,message){if(await commit(transform)){modal.close();render();notify(message);return true;}return false;}
 const dateField=(d,k)=>String(d.get(k)||'')||null;
 const strField=(d,k)=>String(d.get(k)||'').trim();
