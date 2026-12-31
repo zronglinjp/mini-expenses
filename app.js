@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-const VERSION = '2.8.3';
+const VERSION = '2.8.4';
 const DB_NAME = 'mini-expenses-jpy'; // Never rename on ordinary updates.
 const DB_VERSION = 1;
 // Schema 3 adds management arrays. Schemas 1 and 2 remain readable; old apps reject schema 3 instead of dropping new data.
@@ -362,8 +362,9 @@ const cornerImages=new Map();
 function continuousImage(color,r=10){
  if(!/^#[0-9a-f]{6}$/i.test(color)&&!/^hsl\([0-9.]+,[0-9.]+%,[0-9.]+%\)$/.test(color))return 'none';
  const key=color+':'+r;if(cornerImages.has(key))return cornerImages.get(key);
- const a=Math.round(r*1.45),w=2*a+2,n=v=>Number(v.toFixed(3));
- const path=`M${a} 0 H${w-a} C${n(w-a+a*.5)} 0 ${n(w-a+a*.56)} 0 ${n(w-a+a*.78)} ${n(a*.22)} C${w} ${n(a*.44)} ${w} ${n(a*.5)} ${w} ${a} V${w-a} C${w} ${n(w-a+a*.5)} ${w} ${n(w-a+a*.56)} ${n(w-a*.22)} ${n(w-a*.22)} C${n(w-a*.44)} ${w} ${n(w-a*.5)} ${w} ${w-a} ${w} H${a} C${n(a*.5)} ${w} ${n(a*.44)} ${w} ${n(a*.22)} ${n(w-a*.22)} C0 ${n(w-a*.44)} 0 ${n(w-a*.5)} 0 ${w-a} V${a} C0 ${n(a*.5)} 0 ${n(a*.44)} ${n(a*.22)} ${n(a*.22)} C${n(a*.44)} 0 ${n(a*.5)} 0 ${a} 0 Z`;
+ const a=Math.round(r*1.45),w=2*a+2,extent=a*.92,pts=[[0, 19.2], [0, 12.4794], [0, 9.11905], [1.30792, 6.55211], [2.4584, 4.29417], [4.29417, 2.4584], [6.55211, 1.30792], [9.11905, 0], [12.4794, 0], [19.2, 0]];
+ const point=(p,i)=>{let [x,y]=p.map(v=>v*extent/19.2);return [[x,y],[w-y,x],[w-x,w-y],[y,w-x]][i].map(v=>Number(v.toFixed(5))).join(' ')};
+ let path='M'+point(pts[0],0);for(let i=0;i<4;i++){if(i)path+=' L'+point(pts[0],i);for(let k=1;k<10;k+=3)path+=' C'+pts.slice(k,k+3).map(p=>point(p,i)).join(' ')}path+=' Z';
  const svg=`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${w}" viewBox="0 0 ${w} ${w}"><path d="${path}" fill="${color}"/></svg>`;
  const image=`url(\'data:image/svg+xml,${encodeURIComponent(svg)}\')`;
  if(cornerImages.size>256)cornerImages.clear();cornerImages.set(key,image);return image;
