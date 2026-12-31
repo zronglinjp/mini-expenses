@@ -1,10 +1,10 @@
 'use strict';
 (() => {
-const VERSION = '2.8.6';
+const VERSION = '2.9.0';
 const DB_NAME = 'mini-expenses-jpy'; // Never rename on ordinary updates.
 const DB_VERSION = 1;
-// Schema 3 adds management arrays. Schemas 1 and 2 remain readable; old apps reject schema 3 instead of dropping new data.
-const SCHEMA = 3;
+// Schema 4 adds explicit billing rules. Older versions reject it rather than overwrite the new rules.
+const SCHEMA = 4;
 const UNC = 'uncategorized';
 const MAX_AMOUNT = 99999999;
 // Draft arithmetic is addition of nonnegative whole-yen amounts only; no eval.
@@ -120,7 +120,7 @@ const defaultState = () => ({schema:SCHEMA,currency:'JPY',categories:[
  {id:'fun',name:'娛樂',color:PALETTE[4],archived:false},{id:'other',name:'其他',color:PALETTE[5],archived:false}
 ],records:[],fixed:[],memos:[],meta:{lastExport:null}});
 function validate(raw) {
- if(!raw||![1,2,SCHEMA].includes(raw.schema)||raw.currency!=='JPY'||!Array.isArray(raw.categories)||!Array.isArray(raw.records))throw Error('不支援的資料格式或版本。');
+ if(!raw||![1,2,3,SCHEMA].includes(raw.schema)||raw.currency!=='JPY'||!Array.isArray(raw.categories)||!Array.isArray(raw.records))throw Error('不支援的資料格式或版本。');
  if(raw.categories.length<1||raw.categories.length>500||raw.records.length>200000)throw Error('資料數量超出支援範圍。');
  const keys=new Set(), names=new Set();
  const categories=raw.categories.map(c=>{
@@ -552,11 +552,12 @@ const optionalDate=x=>x===null||dateOK(x);
 const textOK=(x,n,required=false)=>typeof x==='string'&&x.length<=n&&(!required||!!x.trim());
 const checkManagement=(raw)=>{
  const old=raw.schema<3;
- const fixed=old&&raw.fixed===undefined?[]:raw.fixed, memos=old&&raw.memos===undefined?[]:raw.memos;
+ const fixed=old&&raw.fixed===undefined?[]:Array.isArray(raw.fixed)?raw.fixed.map(f=>raw.schema<4?migrateFixedRule(f):f):raw.fixed, memos=old&&raw.memos===undefined?[]:raw.memos;
  if(!Array.isArray(fixed)||!Array.isArray(memos)||fixed.length>5000||memos.length>5000)throw Error('管理資料格式有誤，已停止以保護資料。');
  const ids=new Set(), links=new Set();
  for(const f of fixed){
-  if(!f||!validID(f.id)||ids.has(f.id)||!textOK(f.name,80,true)||!['subscription','term','installment'].includes(f.type)||!whole(f.amount)||!['JPY','TWD'].includes(f.currency)||!['month','day'].includes(f.unit)||!Number.isSafeInteger(f.interval)||f.interval<1||f.interval>365||!optionalDate(f.startDate)||!optionalDate(f.nextDate)||!optionalDate(f.endDate)||!['unknown','auto','end'].includes(f.renew)||!textOK(f.method,80)||!textOK(f.note,500)||!validID(f.categoryId)||typeof f.archived!=='boolean'||!Number.isSafeInteger(f.anchorDay)||f.anchorDay<1||f.anchorDay>31||!Array.isArray(f.payments)||f.payments.length>10000)throw Error('固定支出資料有誤。');
+  if(!f||!validID(f.id)||ids.has(f.id)||!textOK(f.name,80,true)||!['subscription','term','installment'].includes(f.type)||!whole(f.amount)||!['JPY','TWD'].includes(f.currency)||!['month','day','week','year'].includes(f.unit)||!Number.isSafeInteger(f.interval)||f.interval<1||f.interval>365||!optionalDate(f.startDate)||!optionalDate(f.nextDate)||!optionalDate(f.endDate)||!['unknown','auto','end'].includes(f.renew)||!textOK(f.method,80)||!textOK(f.note,500)||!validID(f.categoryId)||typeof f.archived!=='boolean'||!Number.isSafeInteger(f.anchorDay)||f.anchorDay<1||f.anchorDay>31||!Array.isArray(f.payments)||f.payments.length>10000)throw Error('固定支出資料有誤。');
+  if(!validFixedRule(f))throw Error('固定扣款規則有誤。');
   ids.add(f.id);
   if(f.type==='installment'&&(!Number.isSafeInteger(f.total)||f.total<1||f.total>1200||f.payments.length>f.total||(f.basePaid!==null&&(!Number.isSafeInteger(f.basePaid)||f.basePaid<0||f.basePaid+f.payments.length>f.total))))throw Error('分期期數資料有誤。');
   const pids=new Set();
@@ -576,17 +577,88 @@ const paidCount=f=>f.basePaid===null?null:f.basePaid+f.payments.length;
 const fixedComplete=f=>f.type==='installment'&&(paidCount(f)??f.payments.length)>=f.total;
 const fixedActive=f=>!f.archived&&!fixedComplete(f);
 const termPast=f=>f.type==='term'&&f.endDate&&f.endDate<localDate();
-const dueAllowed=f=>!f.endDate||f.type!=='term'||(f.renew==='auto'||!f.nextDate||f.nextDate<=f.endDate);
+const dueAllowed=f=>!(f.scheduleMode==='once'&&f.payments.length)&&(!f.endDate||f.type!=='term'||f.renew==='auto'||(f.nextDate?f.nextDate<=f.endDate:!termPast(f)));
 const fixedDue=f=>fixedActive(f)&&dueAllowed(f)&&f.nextDate&&f.nextDate<=localDate();
 const repaymentTotal=m=>m.repayments.reduce((s,p)=>s+p.amount,0);
 const remaining=m=>m.amount-repaymentTotal(m);
 const memoClosed=m=>m.type==='note'?m.done:remaining(m)===0;
 const typeName=f=>({subscription:'持續訂閱',term:'有期限',installment:'分期付款'}[f.type]);
-const nextCycle=(date,f)=>{if(!date)return null;const [y,m,d]=date.split('-').map(Number);if(f.unit==='day'){const next=new Date(y,m-1,d+f.interval);return localDate(next);}const monthStart=new Date(y,m-1+f.interval,1);const last=new Date(monthStart.getFullYear(),monthStart.getMonth()+1,0).getDate();return localDate(new Date(monthStart.getFullYear(),monthStart.getMonth(),Math.min(f.anchorDay,last)));};
-const cycleLabel=f=>f.unit==='day'?`每 ${f.interval} 天`:f.interval===1?'每月':f.interval===12?'每年':`每 ${f.interval} 個月`;
-const monthly=f=>f.amount/(f.unit==='day'?f.interval/(365.2425/12):f.interval);
+// A rule is independent of the next unconfirmed occurrence. Legacy cursors are never advanced on migration.
+function migrateFixedRule(f){
+ if(!f||typeof f!=='object')return f;
+ const mode=f.unit==='month'&&f.interval===1?'monthly':f.unit==='month'&&f.interval===12?'yearly':'custom';
+ const ref=f.nextDate||f.payments?.slice(-1)[0]?.due||null;
+ return {...f,scheduleMode:mode,billingDay:mode!=='custom'&&ref?f.anchorDay:null,billingMonth:mode==='yearly'&&ref?Number(ref.slice(5,7)):null,anchorDate:mode==='custom'?ref:null};
+}
+function validFixedRule(f){
+ return ['monthly','yearly','custom','once'].includes(f.scheduleMode)&&
+ (f.billingDay===null||f.billingDay==='last'||Number.isInteger(f.billingDay)&&f.billingDay>=1&&f.billingDay<=31)&&
+ (f.billingMonth===null||Number.isInteger(f.billingMonth)&&f.billingMonth>=1&&f.billingMonth<=12)&&optionalDate(f.anchorDate)&&
+ (f.scheduleMode!=='monthly'||f.unit==='month'&&f.interval===1)&&
+ (f.scheduleMode!=='yearly'||(f.unit==='year'&&f.interval===1)||(f.unit==='month'&&f.interval===12))&&
+ (f.scheduleMode!=='once'||f.type==='term');
+}
+const monthStep=f=>f.unit==='year'?12*f.interval:f.unit==='month'?f.interval:0;
+const dayStep=f=>f.unit==='week'?7*f.interval:f.unit==='day'?f.interval:0;
+function calendarDate(y,m,day){const first=new Date(y,m,1),last=new Date(first.getFullYear(),first.getMonth()+1,0).getDate();const v=localDate(new Date(first.getFullYear(),first.getMonth(),day==='last'?last:Math.min(day,last)));return dateOK(v)?v:null;}
+function dayNumber(date){return Date.parse(date+'T00:00:00Z')/86400000;}
+function cycleAt(date,f,n){
+ if(!dateOK(date)||!Number.isSafeInteger(n)||n<0)return null;if(n===0)return date;if(f.scheduleMode==='once')return null;
+ const [y,m,d]=date.split('-').map(Number),days=dayStep(f);
+ if(days){const v=localDate(new Date(y,m-1,d+n*days));return dateOK(v)?v:null;}
+ return calendarDate(y,m-1+n*monthStep(f),f.billingDay==='last'?'last':f.anchorDay);
+}
+const nextCycle=(date,f)=>cycleAt(date,f,1);
+// Jump whole intervals, rather than looping through years of daily payments.
+function firstCycleAtOrAfter(date,f,min){
+ if(!dateOK(date)||!dateOK(min))return {date:null,skipped:0};if(date>=min)return {date,skipped:0};if(f.scheduleMode==='once')return {date:null,skipped:1};
+ const days=dayStep(f),months=monthStep(f);let n=days?Math.max(0,Math.floor((dayNumber(min)-dayNumber(date))/days)):Math.max(0,Math.floor((monthIndex(min.slice(0,7))-monthIndex(date.slice(0,7)))/months));
+ let value=cycleAt(date,f,n);if(value&&value<min)value=cycleAt(date,f,++n);return {date:value,skipped:n};
+}
+function ruleFirst(f,today=localDate()){
+ const min=f.startDate&&f.startDate>today?f.startDate:today,[y,m]=min.split('-').map(Number);
+ if(f.scheduleMode==='once')return f.anchorDate;
+ if(f.scheduleMode==='custom')return f.anchorDate?firstCycleAtOrAfter(f.anchorDate,f,min).date:null;
+ if(f.billingDay===null||f.scheduleMode==='yearly'&&f.billingMonth===null)return null;
+ const month=f.scheduleMode==='yearly'?f.billingMonth-1:m-1;
+ const date=calendarDate(y,month,f.billingDay);return date&&date<min?nextCycle(date,f):date;
+}
+const ruleSignature=f=>JSON.stringify([f.scheduleMode,f.unit==='month'&&f.scheduleMode==='yearly'?'year':f.unit,f.scheduleMode==='yearly'?1:f.interval,f.billingDay,f.billingMonth,f.anchorDate,f.startDate]);
+function nextForRule(f,old,today=localDate()){
+ if(fixedComplete(f))return null;
+ if(old&&ruleSignature(f)===ruleSignature(old)&&!(fixedComplete(old)&&!fixedComplete(f)))return old.nextDate;
+ let date=ruleFirst(f,today);const last=f.payments.map(p=>p.due||p.date).filter(Boolean).sort().pop();
+ // Changing a rule must not charge already-confirmed occurrences again.
+ if(last&&date&&date<=last){if(f.scheduleMode==='once')return null;const [y,m,d]=last.split('-').map(Number);date=firstCycleAtOrAfter(date,f,localDate(new Date(y,m-1,d+1))).date;}
+ if(f.scheduleMode==='once'&&f.payments.length)return null;
+ return date;
+}
+const ruleDayLabel=d=>d==='last'?'月底':d===null?'日期未設定':`${d} 日`;
+const cycleLabel=f=>f.scheduleMode==='once'?'一次性':f.scheduleMode==='monthly'?'每月':f.scheduleMode==='yearly'?'每年':`每 ${f.interval} ${{day:'天',week:'週',month:'個月',year:'年'}[f.unit]}`;
+const ruleLabel=f=>f.scheduleMode==='monthly'?`每月 ${ruleDayLabel(f.billingDay)}`:f.scheduleMode==='yearly'?(f.billingMonth&&f.billingDay!==null?`每年 ${f.billingMonth} 月 ${ruleDayLabel(f.billingDay)}`:'每年 · 日期未設定'):f.scheduleMode==='once'?'一次性預付':cycleLabel(f);
+const monthly=f=>f.scheduleMode==='once'?(f.startDate&&f.endDate&&f.endDate>=f.startDate?f.amount/Math.max(1,(dayNumber(f.endDate)-dayNumber(f.startDate)+1)/(365.2425/12)):0):f.amount/(dayStep(f)?dayStep(f)/(365.2425/12):monthStep(f));
+function monthPlan(items,ym){
+ const first=ym+'-01',last=calendarDate(Number(ym.slice(0,4)),Number(ym.slice(5,7))-1,'last'),rows=[];
+ for(const f of items){
+  for(const p of f.payments){const due=p.due||p.date;if(due>=first&&due<=last)rows.push({f,date:due,paid:true,p,amount:p.amount,currency:p.currency});}
+  if(!fixedActive(f)||!dueAllowed(f)||!f.nextDate)continue;
+  const {date:start,skipped}=firstCycleAtOrAfter(f.nextDate,f,first);let date=start,n=0;
+  const left=f.type==='installment'?Math.max(0,f.total-(paidCount(f)??f.payments.length)-skipped):Infinity;
+  while(date&&date<=last&&n<left&&n<31&&(!f.endDate||f.type!=='term'||f.renew==='auto'||date<=f.endDate)){
+   if(!f.payments.some(p=>p.due===date))rows.push({f,date,paid:false,amount:f.amount,currency:f.currency});
+   date=nextCycle(date,f);n++;
+  }
+ }
+ return rows.sort((a,b)=>a.date.localeCompare(b.date)||a.f.name.localeCompare(b.f.name));
+}
+function fixedMonthHTML(){
+ const ym=thisMonth(),rows=monthPlan(state.fixed,ym),paid=rows.filter(r=>r.paid),waiting=rows.filter(r=>!r.paid),overdue=state.fixed.filter(f=>fixedDue(f)&&f.nextDate<ym+'-01'),pct=rows.length?Math.round(paid.length/rows.length*100):0;
+ const total=arr=>totalsText(arr,r=>r.amount);
+ const row=r=>`<div class="fixed-calendar-row"><span class="fixed-calendar-date">${esc(r.date.slice(5).replace('-','/'))}</span><button type="button" class="fixed-calendar-name" data-action="fixed-edit" data-id="${esc(r.f.id)}"><strong>${esc(r.f.name)}</strong><small class="${r.paid?'fixed-done':r.date<=localDate()?'fixed-pending':''}">${r.paid?'已付款':r.date<=localDate()?'待確認':'預計扣款'}</small></button><strong class="fixed-calendar-amount">${originalMoney(r.amount,r.currency)}</strong>${!r.paid&&r.date===r.f.nextDate?`<button type="button" class="fixed-calendar-check" data-action="fixed-pay" data-id="${esc(r.f.id)}" aria-label="確認 ${esc(r.f.name)} 扣款">${icon('right')}</button>`:r.paid?`<span class="fixed-calendar-check fixed-done">${icon('check')}</span>`:''}</div>`;
+ return `<div class="panel manage-summary fixed-month-summary"><span class="item-meta">${ym.slice(0,4)} 年 ${Number(ym.slice(5))} 月 · 本月排程金額</span><strong>${total(rows)}</strong><div class="manage-progress" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" aria-label="本月付款確認進度"><i style="width:${pct}%"></i></div><div class="fixed-month-amounts"><div><span>已付款</span><strong class="fixed-done">${total(paid)}</strong></div><div><span>待付款</span><strong>${total(waiting)}</strong></div></div><span class="fixed-month-count">已確認 ${paid.length} / ${rows.length} 筆</span>${overdue.length?`<p class="fixed-pending fixed-overdue">${overdue.length} 項有上月以前的待確認扣款，請先確認最早一筆。</p>`:''}</div>${rows.length?`<h2 class="block-title">本月扣款</h2><div class="panel manage-list fixed-calendar">${rows.map(row).join('')}</div>`:''}`;
+}
 function totalsText(items,value){const j=items.filter(x=>x.currency==='JPY').reduce((s,x)=>s+value(x),0),t=items.filter(x=>x.currency==='TWD').reduce((s,x)=>s+value(x),0);return money(Math.round(j))+(t?' + '+twd(Math.round(t)):'');}
-const fixedSummary=()=>totalsText(state.fixed.filter(f=>fixedActive(f)&&dueAllowed(f)&&(!termPast(f)||f.renew==='auto')),monthly);
+const fixedSummary=()=>totalsText(state.fixed.filter(f=>fixedActive(f)&&(f.scheduleMode==='once'||dueAllowed(f))&&(!termPast(f)||f.renew==='auto')),monthly);
 const memoSign=type=>type==='receive'?'+':'−';
 const signedMemoMoney=(n,c,type)=>(n?memoSign(type):'')+originalMoney(n,c);
 const memoGlyph=type=>type==='note'?icon('note'):`<svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" aria-hidden="true"><path d="M5 14H23${type==='receive'?' M14 5V23':''}"/></svg>`;
@@ -599,8 +671,8 @@ function managementHTML(){
  if(manageView==='home')return head+`<div class="panel manage-home-panel">${settingRow('calendar','固定支出',`每月預估 ${fixedSummary()} · ${state.fixed.filter(fixedDue).length} 項待確認`,'manage-fixed')}${settingRow('note','備忘錄',`${state.memos.filter(m=>!memoClosed(m)).length} 項待處理`,'manage-memo')}</div><p class="hint">管理未來的固定支出，以及尚未結清的借貸與代購。只有確認記帳的支出會進入月覽。</p>`;
  if(manageView==='fixed'){
   const active=state.fixed.filter(fixedActive),inactive=state.fixed.filter(f=>!fixedActive(f));
-  const row=f=>{const count=paidCount(f),due=fixedDue(f),p=f.type==='installment'?count===null?`已記 ${f.payments.length} 期 · 歷史期數待確認`:`已付款 ${count} / ${f.total} 期`:cycleLabel(f);const status=f.archived?'已停用':fixedComplete(f)?'已付清':!dueAllowed(f)?(f.renew==='end'?'不續約':'續約待確認'):due?'待確認扣款':f.nextDate?`下次 ${dateLabel(f.nextDate)}`:'扣款日未設定';return `<div class="manage-row"><button class="manage-item" data-action="fixed-edit" data-id="${esc(f.id)}"><span class="manage-symbol">${icon(f.type==='installment'?'wallet':'calendar')}</span><span class="manage-item-main"><strong>${esc(f.name)}</strong><small>${esc(p)} · ${esc(status)}</small>${f.endDate?`<small>到期 ${esc(f.endDate)}${termPast(f)?' · 已到期':''}</small>`:''}</span><span class="manage-value"><strong>${originalMoney(f.amount,f.currency)}</strong><small>${cycleLabel(f)}</small></span></button>${f.type==='installment'&&count!==null?`<div class="manage-progress"><i style="width:${Math.min(100,count/f.total*100)}%"></i></div><div class="manage-small">剩餘 ${originalMoney((f.total-count)*f.amount,f.currency)}（依目前每期金額估算）</div>`:''}${fixedActive(f)&&dueAllowed(f)?manageButton('fixed-pay',due?'確認扣款':'登記已付款',f.id,'secondary manage-pay'):''}</div>`;};
-  return head+manageBack()+`<div class="panel manage-summary"><span class="item-meta">預估每月固定負擔</span><strong>${fixedSummary()}</strong><p class="hint">依付款週期平均，台幣獨立顯示。實際支出只於付款確認後計入月覽。</p></div><button class="primary manage-add" data-action="fixed-add">${icon('plus')} 新增固定支出</button>`+['subscription','term','installment'].map(t=>{const a=active.filter(f=>f.type===t);return a.length?`<h2 class="block-title">${typeName({type:t})}</h2><div class="panel manage-list">${a.sort((a,b)=>(a.nextDate||'9999').localeCompare(b.nextDate||'9999')).map(row).join('')}</div>`:'';}).join('')+(!active.length?'<p class="hint manage-empty">還沒有使用中的固定支出。先加入服務，日期不確定可以留空。</p>':'')+(inactive.length?manageButton('fixed-history',`${showFixedArchive?'收合':'查看'}已停用／付清（${inactive.length}）`)+(showFixedArchive?`<div class="panel manage-list">${inactive.map(row).join('')}</div>`:''):'');
+  const row=f=>{const count=paidCount(f),due=fixedDue(f),p=f.type==='installment'?count===null?`已記 ${f.payments.length} 期 · 歷史期數待確認`:`已付款 ${count} / ${f.total} 期`:ruleLabel(f);const status=f.archived?'已停用':fixedComplete(f)?'已付清':f.scheduleMode==='once'&&f.payments.length?'已付款':!dueAllowed(f)?(f.renew==='end'?'不續約':'續約待確認'):due?'待確認扣款':f.nextDate?`下次 ${dateLabel(f.nextDate)}`:'扣款日未設定';return `<div class="manage-row"><button class="manage-item" data-action="fixed-edit" data-id="${esc(f.id)}"><span class="manage-symbol">${icon(f.type==='installment'?'wallet':'calendar')}</span><span class="manage-item-main"><strong>${esc(f.name)}</strong><small>${esc(p)} · ${esc(status)}</small>${f.endDate?`<small>到期 ${esc(f.endDate)}${termPast(f)?' · 已到期':''}</small>`:''}</span><span class="manage-value"><strong>${originalMoney(f.amount,f.currency)}</strong><small>${cycleLabel(f)}</small></span></button>${f.type==='installment'&&count!==null?`<div class="manage-progress"><i style="width:${Math.min(100,count/f.total*100)}%"></i></div><div class="manage-small">剩餘 ${originalMoney((f.total-count)*f.amount,f.currency)}（依目前每期金額估算）</div>`:''}${fixedActive(f)&&dueAllowed(f)?manageButton('fixed-pay',due?'確認扣款':'登記已付款',f.id,'secondary manage-pay'):''}</div>`;};
+  return head+manageBack()+fixedMonthHTML()+`<div class="panel manage-summary"><span class="item-meta">預估每月固定負擔</span><strong>${fixedSummary()}</strong><p class="hint">依付款週期平均，台幣獨立顯示。日期未定不列入本月排程；預付需有起迄日才計入平均。</p></div><button class="primary manage-add" data-action="fixed-add">${icon('plus')} 新增固定支出</button>`+['subscription','term','installment'].map(t=>{const a=active.filter(f=>f.type===t);return a.length?`<h2 class="block-title">${typeName({type:t})}</h2><div class="panel manage-list">${a.sort((a,b)=>(a.nextDate||'9999').localeCompare(b.nextDate||'9999')).map(row).join('')}</div>`:'';}).join('')+(!active.length?'<p class="hint manage-empty">還沒有使用中的固定支出。先加入服務，日期不確定可以留空。</p>':'')+(inactive.length?manageButton('fixed-history',`${showFixedArchive?'收合':'查看'}已停用／付清（${inactive.length}）`)+(showFixedArchive?`<div class="panel manage-list">${inactive.map(row).join('')}</div>`:''):'');
  }
  const row=m=>`<button class="manage-item manage-memo-row" data-action="memo-edit" data-id="${esc(m.id)}"><span class="manage-symbol ${m.type}">${memoGlyph(m.type)}</span><span class="manage-item-main"><strong>${esc(m.name)}</strong><small>${m.person?esc(m.person)+' · ':''}${esc(dateLabel(m.date))}${m.due?' · 期限 '+esc(dateLabel(m.due)):''}</small>${m.note?`<small class="manage-note-preview">${esc(m.note)}</small>`:''}</span>${m.type!=='note'?`<span class="manage-value ${m.type}"><strong>${signedMemoMoney(remaining(m),m.currency,m.type)}</strong><small>${memoClosed(m)?'已結清':'待結清'}</small></span>`:''}</button>`;
  const open=state.memos.filter(m=>!memoClosed(m)),closed=state.memos.filter(memoClosed);
@@ -615,18 +687,37 @@ const categoryOptions=key=>state.categories.filter(c=>!c.archived||c.id===key);
 function categoryPicker(key){const c=categoryOf(key);return `<div class="field category-picker"><span>類別</span><input type="hidden" name="category" value="${esc(c.id)}"><button class="category-trigger" type="button" data-action="pick-category" aria-expanded="false" aria-haspopup="listbox"><span class="category-chosen">${dot(c.color)}${esc(c.name)}${c.archived?'（已封存）':''}</span>${icon('down')}</button><div class="category-menu" role="listbox" aria-label="選擇類別" hidden>${categoryOptions(c.id).map(x=>`<button type="button" role="option" data-action="choose-category" data-id="${esc(x.id)}" aria-selected="${x.id===c.id}">${dot(x.color)}<span>${esc(x.name)}${x.archived?'（已封存）':''}</span>${icon('check')}</button>`).join('')}</div></div>`;}
 const noteField=(v,max=500)=>`<label class="field">備註<textarea name="note" maxlength="${max}" rows="3">${esc(v||'')}</textarea></label>`;
 const manageFormEnd=label=>`<p class="form-error" hidden></p><button type="submit" class="primary">${label}</button>`;
+const billingDayOptions=v=>opt('','尚未確認',v===null?'':String(v))+Array.from({length:31},(_,i)=>opt(String(i+1),`${i+1} 日`,String(v))).join('')+opt('last','最後一天',String(v));
+const billingMonthOptions=v=>opt('','尚未確認',v===null?'':String(v))+Array.from({length:12},(_,i)=>opt(String(i+1),`${i+1} 月`,String(v))).join('');
 function openFixed(key=''){
  const f=key?state.fixed.find(x=>x.id===key):null;if(key&&!f)return;
- const d=f||{name:'',type:'subscription',currency:'JPY',amount:'',unit:'month',interval:1,startDate:null,nextDate:null,endDate:null,renew:'unknown',method:'',note:'',categoryId:UNC,total:24,basePaid:null,payments:[]};
- const cycle=d.unit==='month'&&[1,12].includes(d.interval)?String(d.interval):'custom';
- sheet(f?'編輯固定支出':'新增固定支出',`<form id="fixed-form" data-id="${esc(key)}">${formText('name','項目名稱',d.name,80,true)}<label class="field">支出類型<select name="type" ${d.payments.length?'disabled':''}>${opt('subscription','持續訂閱',d.type)}${opt('term','有期限的服務',d.type)}${opt('installment','分期付款',d.type)}</select></label><div class="manage-grid">${currencySelect(d.currency)}${formNum('amount','每次付款金額',d.amount)}</div><label class="field">付款週期<select name="cycle">${opt('1','每月',cycle)}${opt('12','每年',cycle)}${opt('custom','自訂',cycle)}</select></label><div class="manage-grid" data-fixed-custom>${formNum('interval','間隔',d.interval,1,365)}<label class="field">單位<select name="unit">${opt('month','個月',d.unit)}${opt('day','天',d.unit)}</select></label></div><div data-fixed-installment><div class="manage-grid">${formNum('total','總期數',d.total||24,1,1200)}${formNum('basePaid','初始已付期數',d.basePaid,0,1200,false)}</div><p class="hint">初始已付指使用本功能前已付款的期數；之後確認的 ${d.payments.length} 筆會另外累加。不確定可留空。</p></div>${formDate('startDate','開始日期（選填）',d.startDate)}${formDate('nextDate','下次扣款日（選填）',d.nextDate)}<div data-fixed-term>${formDate('endDate','到期日（選填）',d.endDate)}<label class="field">到期後<select name="renew">${opt('unknown','尚未確認',d.renew)}${opt('auto','自動續約',d.renew)}${opt('end','不續約',d.renew)}</select></label><p class="hint">到期後不會自動建立支出；如續約請確認新到期日。</p></div>${formText('method','付款方式（選填）',d.method)}${categoryPicker(d.categoryId)}${noteField(d.note)}${manageFormEnd(f?'儲存修改':'新增固定支出')}</form>${f?fixedHistory(f)+manageButton('fixed-archive',f.archived?'恢復使用':'停用（保留紀錄）',f.id)+(!f.payments.length?manageButton('fixed-delete','刪除固定支出',f.id,'secondary danger'):''):''}`);syncFixedForm();
+ const d=f||{name:'',type:'subscription',currency:'JPY',amount:'',unit:'month',interval:1,startDate:null,nextDate:null,endDate:null,renew:'unknown',method:'',note:'',categoryId:UNC,total:24,basePaid:null,payments:[],scheduleMode:'monthly',billingDay:null,billingMonth:null,anchorDate:null,anchorDay:1};
+ const day=d.billingDay,month=d.billingMonth,cycle=d.scheduleMode,anchor=d.anchorDate||d.nextDate||null;
+ const unit=cycle==='custom'?d.unit:'month',interval=cycle==='custom'?d.interval:1;
+ sheet(f?'編輯固定支出':'新增固定支出',`<form id="fixed-form" data-id="${esc(key)}">${formText('name','項目名稱',d.name,80,true)}<label class="field">支出類型<select name="type" ${d.payments.length?'disabled':''}>${opt('subscription','持續訂閱',d.type)}${opt('term','有期限的服務',d.type)}${opt('installment','分期付款',d.type)}</select></label><div class="manage-grid">${currencySelect(d.currency)}${formNum('amount','每次付款金額',d.amount)}</div><label class="field">付款週期<select name="cycle">${opt('monthly','每月',cycle)}${opt('yearly','每年',cycle)}${opt('custom','自訂',cycle)}${opt('once','一次性預付',cycle)}</select></label><div data-fixed-monthly><label class="field">固定扣款日<span class="fixed-rule-line"><span>每月</span><select name="monthlyDay" aria-label="每月扣款日">${billingDayOptions(day)}</select></span></label></div><div data-fixed-yearly><label class="field">固定扣款日<span class="fixed-rule-line"><span>每年</span><select name="billingMonth" aria-label="扣款月份">${billingMonthOptions(month)}</select><select name="yearlyDay" aria-label="扣款日">${billingDayOptions(day)}</select></span></label></div><div data-fixed-custom><label class="field">付款間隔<span class="fixed-rule-line fixed-interval-line"><span>每</span><input name="interval" aria-label="付款間隔數字" type="number" inputmode="numeric" min="1" max="365" step="1" value="${interval}" required><select name="unit" aria-label="付款間隔單位">${opt('day','天',unit)}${opt('week','週',unit)}${opt('month','個月',unit)}${opt('year','年',unit)}</select></span></label>${formDate('anchorDate','週期基準日（選填）',anchor)}<p class="hint fixed-rule-hint">以這一天為基準，按間隔自動排程。日期不確定可留空。</p></div><div data-fixed-once>${formDate('onceDate','預付日期（選填）',cycle==='once'?d.anchorDate:null)}</div><div class="fixed-next-preview" aria-live="polite"><span>預計下次扣款</span><strong data-next-preview>尚未設定</strong><small data-next-hint>依付款週期自動計算</small></div><div data-fixed-installment><div class="manage-grid">${formNum('total','總期數',d.total||24,1,1200)}${formNum('basePaid','初始已付期數',d.basePaid,0,1200,false)}</div><p class="hint">初始已付指使用本功能前已付款的期數；之後確認的 ${d.payments.length} 筆會另外累加。不確定可留空。</p></div>${formDate('startDate','開始日期（選填）',d.startDate)}<div data-fixed-term>${formDate('endDate','到期日（選填）',d.endDate)}<label class="field">到期後<select name="renew">${opt('unknown','尚未確認',d.renew)}${opt('auto','自動續約',d.renew)}${opt('end','不續約',d.renew)}</select></label><p class="hint">一次性預付不會重複記帳；續約時請確認新的付款及到期日。</p></div>${formText('method','付款方式（選填）',d.method)}${categoryPicker(d.categoryId)}${noteField(d.note)}${manageFormEnd(f?'儲存修改':'新增固定支出')}</form>${f?fixedHistory(f)+manageButton('fixed-archive',f.archived?'恢復使用':'停用（保留紀錄）',f.id)+(!f.payments.length?manageButton('fixed-delete','刪除固定支出',f.id,'secondary danger'):''):''}`);syncFixedForm();
 }
-function syncFixedForm(){const f=$('#fixed-form',modal);if(!f)return;const type=$('[name=type]',f).value,cycle=$('[name=cycle]',f).value;for(const [selector,show] of [['[data-fixed-custom]',cycle==='custom'],['[data-fixed-installment]',type==='installment'],['[data-fixed-term]',type==='term']]){const el=$(selector,f);el.hidden=!show;el.querySelectorAll('input,select').forEach(i=>i.disabled=!show);}}
+function fixedRuleFromForm(d,old){
+ const scheduleMode=strField(d,'cycle'),unit=scheduleMode==='custom'?strField(d,'unit'):scheduleMode==='yearly'?'year':'month',interval=scheduleMode==='custom'?Number(d.get('interval')):1;
+ const parsedDay=v=>v==='last'?'last':v?Number(v):null;
+ const billingDay=scheduleMode==='monthly'?parsedDay(strField(d,'monthlyDay')):scheduleMode==='yearly'?parsedDay(strField(d,'yearlyDay')):null;
+ const billingMonth=scheduleMode==='yearly'&&strField(d,'billingMonth')?Number(d.get('billingMonth')):null;
+ const anchorDate=scheduleMode==='custom'?dateField(d,'anchorDate'):scheduleMode==='once'?dateField(d,'onceDate'):null;
+ const anchorDay=billingDay==='last'?31:billingDay??(anchorDate?(old?.scheduleMode==='custom'&&old.anchorDate===anchorDate?old.anchorDay:Number(anchorDate.slice(8))):1);
+ return {scheduleMode,unit,interval,billingDay,billingMonth,anchorDate,anchorDay,startDate:dateField(d,'startDate')};
+}
+function syncFixedForm(){
+ const f=$('#fixed-form',modal);if(!f)return;const type=$('[name=type]',f).value,c=$('[name=cycle]',f),once=c.querySelector('[value=once]');once.hidden=type!=='term';once.disabled=type!=='term';if(c.value==='once'&&type!=='term')c.value='monthly';const cycle=c.value;
+ for(const [selector,show] of [['[data-fixed-custom]',cycle==='custom'],['[data-fixed-monthly]',cycle==='monthly'],['[data-fixed-yearly]',cycle==='yearly'],['[data-fixed-once]',cycle==='once'],['[data-fixed-installment]',type==='installment'],['[data-fixed-term]',type==='term']]){const el=$(selector,f);el.hidden=!show;el.querySelectorAll('input,select').forEach(i=>i.disabled=!show);}
+ const old=state.fixed.find(x=>x.id===f.dataset.id),d=new FormData(f),rule=fixedRuleFromForm(d,old),obj={...rule,type,total:type==='installment'?Number(d.get('total')):0,basePaid:strField(d,'basePaid')===''?null:Number(d.get('basePaid')),payments:old?.payments||[],endDate:dateField(d,'endDate'),renew:strField(d,'renew')};
+ const valid=validFixedRule(obj)&&Number.isSafeInteger(rule.interval)&&rule.interval>=1&&rule.interval<=365&&optionalDate(rule.startDate),date=valid?nextForRule(obj,old):null;
+ $('[data-next-preview]',f).textContent=date?date.replaceAll('-','/'):fixedComplete(obj)?'已付清':cycle==='once'&&obj.payments.length?'已付款':'尚未設定';
+ $('[data-next-hint]',f).textContent=!valid?'請確認付款週期':old&&ruleSignature(obj)!==ruleSignature(old)&&old.nextDate&&old.nextDate<localDate()?'變更規則將從現在重新排程；舊付款紀錄保留。':date&&obj.endDate&&type==='term'&&obj.renew!=='auto'&&date>obj.endDate?'已超過服務期限，不會產生待付款。':date&&old&&date===old.nextDate&&date<localDate()?'有尚未確認的扣款，會保留到確認為止。':'依付款週期自動計算';
+}
 function fixedHistory(f){if(!f.payments.length)return '';return `<h2 class="block-title">付款紀錄</h2><div class="manage-history">${f.payments.slice().reverse().map(p=>`<div><span>${esc(p.date)} · ${originalMoney(p.amount,p.currency)}${!state.records.some(r=>r.id===p.recordId)?' · 原支出已刪除':''}</span><strong>${money(p.jpy)}</strong></div>`).join('')}</div>${manageButton('fixed-undo','取消最後一次確認（保留正式支出）',f.id)}`;}
 let payRecordChoices=[];
 function payRecordLabel(r){return r.date+' · '+currencyText(r)+' · '+categoryOf(r.categoryId).name+(r.note?' · '+r.note:'');}
 function payRecordOptions(q=''){return payRecordChoices.filter(r=>payRecordLabel(r).toLowerCase().includes(q.toLowerCase())).slice(0,100).map(r=>`<option value="${esc(r.id)}">${esc(payRecordLabel(r))}</option>`).join('');}
-function openFixedPay(key){const f=state.fixed.find(x=>x.id===key);if(!f||!fixedActive(f)||!dueAllowed(f))return;const used=new Set(state.fixed.flatMap(x=>x.payments.map(p=>p.recordId)));payRecordChoices=state.records.filter(r=>!used.has(r.id)).sort((a,b)=>b.date.localeCompare(a.date)||b.createdAt-a.createdAt);sheet('確認付款',`<p class="subtext">${esc(f.name)}${f.nextDate?' · 預計 '+esc(f.nextDate):' · 扣款日未設定'}</p><form id="fixed-pay-form" data-id="${esc(f.id)}"><label class="field">記帳方式<select name="mode">${opt('new','新增一筆正式支出','new')}${opt('link','連結已記帳的支出','new')}</select></label><div data-pay-new>${formDate('date','實際付款日期',localDate(),true)}${formNum('amount',`實際付款金額（${f.currency}）`,f.amount)}${categoryPicker(f.categoryId)}${f.currency==='TWD'?'<label class="field">手動匯率（選填）<span class="fx-rate-equation manage-rate"><span>1 TWD =</span><input name="rate" type="number" inputmode="decimal" min="0.000000001" max="1000" step="any" placeholder="自動取得"><span>JPY</span></span></label><p class="hint">未填時依付款日取得參考匯率。若無法取得，請手動填入。</p>':''}</div><div data-pay-link hidden><label class="field">搜尋已記帳支出<input name="search" placeholder="日期、備註、金額或類別"></label><label class="field">選擇既有支出<select name="record" size="5" aria-label="選擇既有支出">${payRecordOptions()}</select></label><p class="hint">連結既有支出不會再建立新紀錄。最多顯示 100 筆搜尋結果。</p></div><p class="hint">確認後更新下次扣款日；若原本未設定，仍保留未設定，可之後補上。</p>${manageFormEnd('確認並儲存')}</form>`);syncPayForm();}
+function openFixedPay(key){const f=state.fixed.find(x=>x.id===key);if(!f||!fixedActive(f)||!dueAllowed(f))return;const used=new Set(state.fixed.flatMap(x=>x.payments.map(p=>p.recordId)));payRecordChoices=state.records.filter(r=>!used.has(r.id)).sort((a,b)=>b.date.localeCompare(a.date)||b.createdAt-a.createdAt);sheet('確認付款',`<p class="subtext">${esc(f.name)}${f.nextDate?' · 預計 '+esc(f.nextDate):' · 扣款日未設定'}</p><form id="fixed-pay-form" data-id="${esc(f.id)}"><label class="field">記帳方式<select name="mode">${opt('new','新增一筆正式支出','new')}${opt('link','連結已記帳的支出','new')}</select></label><div data-pay-new>${formDate('date','實際付款日期',localDate(),true)}${formNum('amount',`實際付款金額（${f.currency}）`,f.amount)}${categoryPicker(f.categoryId)}${f.currency==='TWD'?'<label class="field">手動匯率（選填）<span class="fx-rate-equation manage-rate"><span>1 TWD =</span><input name="rate" type="number" inputmode="decimal" min="0.000000001" max="1000" step="any" placeholder="自動取得"><span>JPY</span></span></label><p class="hint">未填時依付款日取得參考匯率。若無法取得，請手動填入。</p>':''}</div><div data-pay-link hidden><label class="field">搜尋已記帳支出<input name="search" placeholder="日期、備註、金額或類別"></label><label class="field">選擇既有支出<select name="record" size="5" aria-label="選擇既有支出">${payRecordOptions()}</select></label><p class="hint">連結既有支出不會再建立新紀錄。最多顯示 100 筆搜尋結果。</p></div><p class="hint">確認後按原扣款規則推進下一期；日期未設定時仍保留未設定。一次性預付確認後不再重複扣款。</p>${manageFormEnd('確認並儲存')}</form>`);syncPayForm();}
 function syncPayForm(){const f=$('#fixed-pay-form',modal);if(!f)return;const link=$('[name=mode]',f).value==='link';for(const [sel,show] of [['[data-pay-new]',!link],['[data-pay-link]',link]]){const el=$(sel,f);el.hidden=!show;el.querySelectorAll('input,select').forEach(i=>i.disabled=!show);}const s=$('[name=record]',f);s.required=link;}
 let memoReturn=null,memoSelectorObserver=null;
 // Match the supplied round.svg corner control points without border-image painting
@@ -697,10 +788,13 @@ const strField=(d,k)=>String(d.get(k)||'').trim();
 async function managementSubmit(form,d){const key=form.dataset.id;
  try{
   if(form.id==='fixed-form'){
-   const old=state.fixed.find(x=>x.id===key),type=old?.payments.length?old.type:strField(d,'type'),cycle=strField(d,'cycle'),nextDate=dateField(d,'nextDate'),payments=old?.payments||[];
-   const f={id:key||id(),name:strField(d,'name'),type,amount:Number(d.get('amount')),currency:strField(d,'currency'),unit:cycle==='custom'?strField(d,'unit'):'month',interval:cycle==='custom'?Number(d.get('interval')):Number(cycle),startDate:dateField(d,'startDate'),nextDate,endDate:type==='term'?dateField(d,'endDate'):null,renew:type==='term'?strField(d,'renew'):'unknown',method:strField(d,'method'),note:strField(d,'note'),categoryId:strField(d,'category'),archived:old?.archived||false,anchorDay:nextDate===old?.nextDate?old.anchorDay:nextDate?Number(nextDate.slice(8)):1,total:type==='installment'?Number(d.get('total')):0,basePaid:type==='installment'&&strField(d,'basePaid')!==''?Number(d.get('basePaid')):null,payments:clone(payments)};
-   if(f.startDate&&f.endDate&&f.endDate<f.startDate)throw Error('到期日不能早於開始日期。');if(f.startDate&&f.nextDate&&f.nextDate<f.startDate)throw Error('下次扣款日不能早於開始日期。');
+   const old=state.fixed.find(x=>x.id===key),type=old?.payments.length?old.type:strField(d,'type'),payments=old?.payments||[],rule=fixedRuleFromForm(d,old);
+   const f={id:key||id(),name:strField(d,'name'),type,amount:Number(d.get('amount')),currency:strField(d,'currency'),...rule,nextDate:null,endDate:type==='term'?dateField(d,'endDate'):null,renew:type==='term'?strField(d,'renew'):'unknown',method:strField(d,'method'),note:strField(d,'note'),categoryId:strField(d,'category'),archived:old?.archived||false,total:type==='installment'?Number(d.get('total')):0,basePaid:type==='installment'&&strField(d,'basePaid')!==''?Number(d.get('basePaid')):null,payments:clone(payments)};
+   if(!validFixedRule(f)||!Number.isSafeInteger(f.interval)||f.interval<1||f.interval>365)throw Error('請輸入有效的付款週期。');
+   f.nextDate=nextForRule(f,old);
+   if(f.startDate&&f.endDate&&f.endDate<f.startDate)throw Error('到期日不能早於開始日期。');if(f.startDate&&f.nextDate&&f.nextDate<f.startDate)throw Error('扣款日不能早於開始日期。');
    if(f.type==='installment'&&(f.basePaid??0)+payments.length>f.total)throw Error('初始已付期數加上確認的付款不可超過總期數。');
+   if(old?.nextDate&&old.nextDate<localDate()&&ruleSignature(f)!==ruleSignature(old)&&!window.confirm('變更扣款規則會重新排程，原本尚未確認的扣款日不再保留。已付款紀錄不受影響。確定變更？'))return;
    await finishManage(s=>{if(key){const i=s.fixed.findIndex(x=>x.id===key);if(i<0||JSON.stringify(s.fixed[i])!==JSON.stringify(old))throw Error('固定支出已變更，請重新開啟。');s.fixed[i]=f;}else s.fixed.push(f);},key?'固定支出已更新':'固定支出已新增');
   }else if(form.id==='fixed-pay-form'){
    const f=state.fixed.find(x=>x.id===key);if(!f||!fixedActive(f)||!dueAllowed(f))throw Error('此項目目前無法確認付款。');const link=strField(d,'mode')==='link';let record;
@@ -709,7 +803,7 @@ async function managementSubmit(form,d){const key=form.dataset.id;
     const manual=strField(d,'rate');let q;if(manual){const r=Number(manual);if(!validRate(r))throw Error('請輸入有效匯率。');q={rate:r,date,status:'manual'};}else{busy=true;const submit=$('button[type=submit]',form);submit.disabled=true;try{q=await fetchQuote(date);}catch(e){throw Error('無法取得匯率，請手動輸入。');}finally{busy=false;submit.disabled=false;}}
     amount=converted(original,q);if(!whole(amount))throw Error('換算金額超出記帳範圍。');extra=fxFields(original,q);
    }record={id:'fixed-'+f.id+'-'+(f.nextDate||'p'+(f.payments.length+1)),date,amount,categoryId:strField(d,'category'),note:f.name.slice(0,200),createdAt:Date.now(),...extra};if(!validID(record.id))record.id=id();}
-   const p={id:id(),recordId:record.id,date:record.date,due:f.nextDate,previousNext:f.nextDate,amount:record.originalAmount??record.amount,currency:record.originalCurrency||'JPY',jpy:record.amount};
+   const p={id:id(),recordId:record.id,date:record.date,due:f.nextDate,previousNext:f.nextDate,amount:record.originalAmount??record.amount,currency:record.originalCurrency||'JPY',jpy:record.amount,ruleKey:ruleSignature(f)};
    if(record.date>localDate())throw Error('不能把未來支出確認為已付款。');
    await finishManage(s=>{const item=s.fixed.find(x=>x.id===key);if(!item||JSON.stringify(item)!==JSON.stringify(f))throw Error('此項目已變更，請重新確認。');if(s.fixed.some(x=>x.payments.some(p=>p.recordId===record.id)))throw Error('這筆支出已連結，不能重複確認。');if(link){if(!s.records.some(r=>r.id===record.id))throw Error('找不到支出。');}else{if(s.records.some(r=>r.id===record.id))throw Error('已存在這筆付款，請改為連結既有支出。');if(!s.categories.some(c=>c.id===record.categoryId))record.categoryId=UNC;s.records.push(record);}item.payments.push(p);item.nextDate=fixedComplete(item)?null:nextCycle(f.nextDate,f);},link?'已連結既有支出':'已確認付款並記帳');
   }else if(form.id==='memo-form'){
@@ -725,7 +819,7 @@ async function manageAction(name,b){const key=b.dataset.id;
  else if(name==='memo-add')openMemo();else if(name==='memo-edit')openMemo(key);else if(name==='memo-pay'||name==='memo-settle')openMemoPay(key,name==='memo-settle');else if(name==='memo-history'){showMemoHistory=!showMemoHistory;render();}
  else if(name==='fixed-archive')await finishManage(s=>{const f=s.fixed.find(x=>x.id===key);if(!f)throw Error('找不到項目。');f.archived=!f.archived;},'已更新使用狀態');
  else if(name==='fixed-delete'){if(window.confirm('確定刪除此固定支出？正式記帳紀錄不受影響。'))await finishManage(s=>{const f=s.fixed.find(x=>x.id===key);if(f?.payments.length)throw Error('已有付款紀錄，請改為停用。');s.fixed=s.fixed.filter(x=>x.id!==key);},'已刪除固定支出');}
- else if(name==='fixed-undo'){if(window.confirm('取消最後一次付款確認？正式支出仍保留，可重新連結。'))await finishManage(s=>{const f=s.fixed.find(x=>x.id===key),p=f?.payments.pop();if(p)f.nextDate=p.previousNext;},'已取消確認，正式支出仍保留');}
+ else if(name==='fixed-undo'){if(window.confirm('取消最後一次付款確認？正式支出仍保留，可重新連結。'))await finishManage(s=>{const f=s.fixed.find(x=>x.id===key),p=f?.payments.pop();if(p&&(!p.ruleKey||p.ruleKey===ruleSignature(f)))f.nextDate=p.previousNext;},'已取消確認，正式支出仍保留');}
  else if(name==='memo-done')await finishManage(s=>{const m=s.memos.find(x=>x.id===key);if(m?.type==='note')m.done=!m.done;},'已更新備忘錄狀態');
  else if(name==='memo-delete'){if(window.confirm('確定刪除此備忘錄及其還款紀錄？不會修改正式支出。'))await finishManage(s=>{s.memos=s.memos.filter(x=>x.id!==key);},'已刪除備忘錄');}
  else if(name==='memo-undo'){if(window.confirm('確定取消最後一筆還款紀錄？')){const scroll=modal.scrollTop;if(await commit(s=>{const m=s.memos.find(x=>x.id===key);if(!m?.repayments.length)throw Error('沒有可取消的還款紀錄。');m.repayments.pop();})){if(!refreshMemoEditor(key))returnMemoEditor(key);modal.scrollTop=scroll;render();notify('已取消還款');}}}
@@ -734,7 +828,7 @@ async function manageAction(name,b){const key=b.dataset.id;
  else return false;return true;
 }
 document.addEventListener('change',e=>{if(e.target.closest('#fixed-form'))syncFixedForm();if(e.target.closest('#fixed-pay-form'))syncPayForm();if(e.target.name==='type'&&e.target.closest('#memo-form'))syncMemoForm();});
-document.addEventListener('input',e=>{if(e.target.name==='search'&&e.target.closest('#fixed-pay-form')){const q=e.target.value.toLowerCase(),select=$('[name=record]',e.target.form);const prev=select.value;select.innerHTML=payRecordOptions(q);select.value=prev;if(!select.value)select.selectedIndex=-1;}});
+document.addEventListener('input',e=>{if(e.target.closest('#fixed-form')&&['interval','anchorDate','onceDate','startDate','endDate','total','basePaid'].includes(e.target.name))syncFixedForm();if(e.target.name==='search'&&e.target.closest('#fixed-pay-form')){const q=e.target.value.toLowerCase(),select=$('[name=record]',e.target.form);const prev=select.value;select.innerHTML=payRecordOptions(q);select.value=prev;if(!select.value)select.selectedIndex=-1;}});
 document.addEventListener('click',e=>{for(const p of document.querySelectorAll('.category-picker'))if(!p.contains(e.target)){$('.category-menu',p).hidden=true;$('.category-trigger',p).setAttribute('aria-expanded','false');}});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){const menu=$('.category-menu:not([hidden])',modal);if(menu){e.preventDefault();menu.hidden=true;const b=$('.category-trigger',menu.parentElement);b.setAttribute('aria-expanded','false');b.focus();}}});
 
